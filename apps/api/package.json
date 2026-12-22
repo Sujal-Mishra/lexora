@@ -20,7 +20,8 @@
     "ocr:check": "tsx scripts/check-native-ocr.ts",
     "test:retrieval": "npm run build && node --test tests/retrieval-ranking.synthetic.test.mjs tests/retrieval.integration.test.mjs",
     "test:e5": "npm run build && node --test tests/legal-chunker.synthetic.test.mjs tests/e5.synthetic.test.mjs",
-    "retrieval:index-one": "node dist/retrievalWorker.js"
+    "retrieval:index-one": "node dist/retrievalWorker.js",
+    "test:public-precedent": "npm run build && node --test tests/public-precedent.integration.test.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.7",
