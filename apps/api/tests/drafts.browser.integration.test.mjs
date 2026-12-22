@@ -1,0 +1,140 @@
+
+import "dotenv/config";
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {randomUUID} from "node:crypto";
+import {createServer as netServer} from "node:net";
+import {fileURLToPath,pathToFileURL} from "node:url";
+import path from "node:path";
+import fs from "node:fs";
+import {serve} from "@hono/node-server";
+import pg from "pg";
+
+const db=new URL(process.env.DATABASE_URL||"http://invalid");
+assert.ok(process.env.LEXORA_ISOLATED_DRAFT_TEST==="1"&&db.hostname==="127.0.0.1"&&db.pathname==="/lexora_draft_fixture"&&process.env.LEXORA_STORAGE_MODE==="local"&&path.isAbsolute(process.env.UPLOADS_DIR||""),"Only disposable local database and fixture upload directory allowed");
+const webRoot=fileURLToPath(new URL("../../web/",import.meta.url));
+const freePort=()=>new Promise((resolve,reject)=>{const s=netServer();s.on("error",reject);s.listen(0,"127.0.0.1",()=>{const port=s.address().port;s.close(()=>resolve(port));});});
+function pdf(){
+ const content="BT /F1 12 Tf 40 700 Td (Synthetic legal source quotation. Case 123/2026.) Tj ET";
+ const objects=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [3 0 R] /Count 1 >>","<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>","<< /Length "+Buffer.byteLength(content)+" >>\nstream\n"+content+"\nendstream"];
+ let raw="%PDF-1.4\n";const offsets=[0];objects.forEach((o,i)=>{offsets.push(Buffer.byteLength(raw));raw+=(i+1)+" 0 obj\n"+o+"\nendobj\n"});const xref=Buffer.byteLength(raw);
+ raw+="xref\n0 "+offsets.length+"\n0000000000 65535 f \n"+offsets.slice(1).map(n=>String(n).padStart(10,"0")+" 00000 n \n").join("")+"trailer\n<< /Size "+offsets.length+" /Root 1 0 R >>\nstartxref\n"+xref+"\n%%EOF\n";return Buffer.from(raw);
+}
+test("actual browser legal draft, citations, structure, persistence and tenant isolation",{timeout:180_000},async()=>{
+ const driver=process.env.LEXORA_BROWSER_DRIVER,chrome=process.env.LEXORA_CHROME_EXECUTABLE;
+ assert.ok(driver&&fs.existsSync(driver)&&chrome&&fs.existsSync(chrome));
+ const {chromium}=await import(pathToFileURL(driver).href);
+ const {createServer}=await import(pathToFileURL(path.join(webRoot,"node_modules","vite","dist","node","index.js")).href);
+ const webPort=await freePort(),webUrl="http://127.0.0.1:"+webPort;
+ process.env.WEB_ORIGIN=webUrl;process.env.LEXORA_AUTH_MODE="developer";
+ const {registerChambers}=await import("../dist/db/queries.js"),{hashPassword}=await import("../dist/services/authService.js"),{closeDatabase}=await import("../dist/db/index.js");
+ const credentials=[{name:"Draft Fixture A",password:randomUUID()},{name:"Draft Fixture B",password:randomUUID()}];
+ const records=[];
+ for(const who of credentials)records.push(await registerChambers({chamberName:"Synthetic private fixture",email:"fixture-"+randomUUID()+"@example.invalid",fullName:who.name,passwordHash:await hashPassword(who.password)}));
+ process.env.LEXORA_DEVELOPER_ACCOUNTS=JSON.stringify(credentials.map((c,i)=>({name:c.name,userId:records[i].user.id})));
+ const {default:app}=await import("../dist/app.js"),{runOneDocumentJob}=await import("../dist/worker.js");
+ const pool=new pg.Pool({connectionString:process.env.DATABASE_URL});
+ let apiServer,vite,browser,phase="startup";
+ try{
+   const port=await freePort(),apiUrl="http://127.0.0.1:"+port+"/api";
+   apiServer=await new Promise((resolve,reject)=>{const server=serve({fetch:app.fetch,hostname:"127.0.0.1",port},()=>resolve(server));server.on("error",reject);});
+   process.env.VITE_API_BASE_URL=apiUrl;process.chdir(webRoot);
+   vite=await createServer({root:webRoot,configFile:path.join(webRoot,"vite.config.ts"),server:{host:"127.0.0.1",port:webPort,strictPort:true,open:false},logLevel:"error"});await vite.listen();
+   console.log("Temporary private fixture "+webUrl);
+   browser=await chromium.launch({headless:true,executablePath:chrome,args:["--disable-extensions","--no-first-run"]});
+   const a=await browser.newContext({viewport:{width:1440,height:1000}}),b=await browser.newContext(),page=await a.newPage();
+   page.on("response",response=>{if(response.status()===400&&response.request().method()==="PATCH"&&response.url().includes("/drafts/")){const body=response.request().postDataJSON();console.log("Synthetic rejected editor body",JSON.stringify(body?.content||{}).slice(0,3000));}});
+   const request=(context,method,route,data)=>context.request.fetch(apiUrl+route,{method,data,headers:{Origin:webUrl}});
+   phase="authenticate";
+   await page.goto(webUrl+"/auth/login");await page.getByPlaceholder("Your assigned developer name").fill(credentials[0].name);await page.locator('input[type="password"]').fill(credentials[0].password);
+   await page.getByRole("button",{name:"Sign in",exact:true}).click();await page.waitForURL(u=>u.pathname!=="/auth/login");
+   assert.equal((await request(b,"POST","/auth/login",credentials[1])).status(),200);
+   phase="real generated source extraction";
+   const bytes=pdf(),uploaded=await a.request.post(apiUrl+"/documents/upload",{headers:{Origin:webUrl},multipart:{document:{name:"synthetic-source.pdf",mimeType:"application/pdf",buffer:bytes}}});
+   assert.equal(uploaded.status(),201);const doc=await uploaded.json();
+   assert.equal(await runOneDocumentJob(undefined,{tenantId:records[0].tenant.id,documentId:doc.id}),true);
+   const sourceRes=await request(a,"GET","/drafts/sources/"+doc.id);assert.equal(sourceRes.status(),200);const source=await sourceRes.json();assert.match(source.pages[0].text,/Case 123\/2026/);
+   assert.equal(source.pages[0].source,"text-layer");assert.equal(source.pages[0].confidence,null);
+   const original=await request(a,"GET","/documents/"+doc.id+"/file");assert.equal(original.status(),200);assert.deepEqual(await original.body(),bytes);
+   phase="create and edit draft in browser";
+   await page.goto(webUrl+"/documents/"+doc.id);
+   await page.getByRole("link",{name:"Create draft"}).click();
+   await page.getByLabel("Draft title",{exact:true}).fill("Synthetic draft A");
+   await page.getByRole("button",{name:"Create draft",exact:true}).click();
+   await page.waitForURL(/\/drafts\/[a-f0-9-]+$/);const draftId=new URL(page.url()).pathname.split("/").pop();
+   const prose=page.locator(".lx-legal-prose");await prose.waitFor();
+   await prose.click();await page.keyboard.type("First issue");await page.getByLabel("Paragraph style").selectOption("1");
+   await page.getByRole("heading",{name:"First issue",exact:true}).waitFor();await page.keyboard.press("End");await page.keyboard.press("Enter");await page.keyboard.type("Original working text");
+   await page.getByRole("button",{name:"Bold",exact:true}).click();await page.keyboard.type(" important");await page.getByRole("button",{name:"Bold",exact:true}).click();
+   assert.ok(await prose.locator("strong").count()>0);
+   await page.getByRole("button",{name:"Bullet list",exact:true}).click();assert.ok(await prose.locator("ul").count()>0);
+   await page.getByRole("button",{name:"Undo",exact:true}).click();assert.equal(await prose.locator("ul").count(),0);
+   await page.getByRole("button",{name:"Redo",exact:true}).click();assert.ok(await prose.locator("ul").count()>0);
+   await page.getByRole("button",{name:"Undo",exact:true}).click();
+   phase="source citation";
+   const sourceText=page.getByLabel("Select source quotation");await sourceText.waitFor();await sourceText.click();await sourceText.press("Control+a");
+   await page.getByRole("button",{name:"Add citation",exact:true}).click();
+   await prose.locator('[data-lexora-citation][data-display="[1]"]').waitFor();
+   await page.getByRole("heading",{name:"References",exact:true}).waitFor();
+   assert.ok(await page.getByText("Exact extraction anchor; not checked against original.").count()>0);
+   await page.getByRole("button",{name:"Mark checked",exact:true}).click();
+   await page.getByText("Marked checked by author.",{exact:true}).waitFor();
+   phase="manual reference, footnote, section, table";
+   await page.getByRole("button",{name:"Manual reference",exact:true}).click();await page.locator(".lx-reference-form").getByLabel("Title",{exact:true}).fill("Synthetic manual source");
+   await page.locator(".lx-reference-form").getByLabel("Author",{exact:true}).fill("Test fixture author");
+   await page.getByRole("button",{name:"Add & cite",exact:true}).click();await prose.locator('[data-lexora-citation][data-display="[2]"]').waitFor();
+   await page.getByRole("button",{name:"Insert footnote",exact:true}).click();await page.getByRole("dialog").getByLabel("Footnote text").fill("Synthetic note");await page.getByRole("dialog").getByRole("button",{name:"Insert",exact:true}).click();await prose.locator("[data-lexora-footnote]").waitFor();
+   await page.getByRole("button",{name:"Insert section reference",exact:true}).click();await page.getByRole("dialog").getByRole("button",{name:"Insert",exact:true}).click();await prose.locator("[data-lexora-heading-ref]").waitFor();
+   await page.getByRole("button",{name:"Insert table",exact:true}).click();await prose.locator("table").waitFor();
+   phase="persistence and reference integrity";
+   let saved;
+   for(let i=0;i<30;i++){
+     saved=await (await request(a,"GET","/drafts/"+draftId)).json();
+     if(["headingRef","legalFootnote","table"].every(k=>JSON.stringify(saved.content).includes(k)))break;
+     await page.waitForTimeout(500);
+   }
+   await page.waitForFunction(()=>document.querySelector(".lx-draft-save-state")?.textContent?.trim()==="Saved",undefined,{timeout:20000});
+   await page.screenshot({path:fileURLToPath(new URL("../dist/.lexora-draft-fixture.png",import.meta.url)),fullPage:true});
+
+   assert.equal(saved.references.length,2);const anchored=saved.references.find(r=>r.kind==="source");assert.equal(anchored.quote,source.pages[0].text);assert.equal(anchored.page,1);assert.equal(anchored.anchorStatus,"anchored");assert.equal(anchored.reviewState,"reviewed");
+   assert.ok(JSON.stringify(saved.content).includes("headingRef"));assert.ok(JSON.stringify(saved.content).includes("legalFootnote"));assert.ok(JSON.stringify(saved.content).includes("table"));
+   assert.equal((await request(a,"DELETE","/drafts/"+draftId+"/references/"+anchored.id)).status(),409);
+   await page.reload();await prose.waitFor();await prose.locator('[data-lexora-citation][data-display="[2]"]').waitFor();await prose.locator("table").waitFor();assert.match(await prose.innerText(),/First issue/);
+   assert.equal(await page.getByRole("navigation",{name:"Document outline"}).getByRole("button",{name:"First issue"}).count(),1);
+   phase="mobile editor layout";
+   await page.setViewportSize({width:390,height:844});
+   await page.waitForTimeout(300);
+   const layout=await page.evaluate(()=>{
+     const width=document.documentElement.clientWidth,rect=selector=>document.querySelector(selector).getBoundingClientRect();
+     const toolbar=document.querySelector(".lx-draft-toolbar"),paper=rect(".lx-draft-paper"),middle=rect(".lx-draft-middle"),reference=rect(".lx-draft-references");
+     return {width,scrollWidth:document.documentElement.scrollWidth,toolbarWidth:toolbar.clientWidth,toolbarScroll:toolbar.scrollWidth,paperLeft:paper.left,paperRight:paper.right,referenceTop:reference.top,middleBottom:middle.bottom};
+   });
+   assert.ok(layout.scrollWidth<=layout.width+2,"Mobile document must not create page-level horizontal overflow");
+   assert.ok(layout.toolbarScroll<=layout.toolbarWidth+2,"Mobile formatting controls must wrap without clipping");
+   assert.ok(layout.paperLeft>=0&&layout.paperRight<=layout.width+2,"Mobile paper must fit viewport");
+   assert.ok(layout.referenceTop>=layout.middleBottom-2,"Reference pane stacks below writing canvas");
+   await page.screenshot({path:fileURLToPath(new URL("../dist/Lexora-Draft-Editor-Mobile.png",import.meta.url)),fullPage:true});
+   console.log("Mobile editor 390px verified: page, toolbar, paper fit; reference pane stacked.");
+   await page.setViewportSize({width:1440,height:1000});
+   phase="foreign tenant denial";
+   assert.equal((await request(b,"GET","/drafts/"+draftId)).status(),404);assert.equal((await request(b,"GET","/drafts/sources/"+doc.id)).status(),404);
+   assert.equal((await request(b,"PATCH","/drafts/"+draftId,{title:"foreign",revision:saved.revision,content:saved.content})).status(),404);
+   const bd=await (await request(b,"POST","/drafts",{title:"Another synthetic draft"})).json();
+   assert.equal((await request(b,"POST","/drafts/"+bd.id+"/references",{kind:"source",documentId:doc.id,page:1,start:0,end:10})).status(),404);
+   assert.equal((await request(b,"PATCH","/drafts/"+bd.id,{title:"foreign citation",revision:bd.revision,content:{type:"doc",content:[{type:"paragraph",content:[{type:"legalCitation",attrs:{referenceId:anchored.id}}]}]}})).status(),400);
+   phase="revision conflict";
+   assert.equal((await request(a,"PATCH","/drafts/"+draftId,{title:"Concurrent edit",revision:saved.revision,content:saved.content})).status(),200);
+   await page.getByRole("textbox",{name:"Draft title"}).fill("Unsaved conflict");
+   await page.getByText("Conflict — unsaved",{exact:true}).waitFor({timeout:15000});
+   const concurrent=await (await request(a,"GET","/drafts/"+draftId)).json();assert.equal(concurrent.title,"Concurrent edit");
+   phase="stale source and original isolation";
+   await pool.query("UPDATE document_extractions SET page_results=$1 WHERE tenant_id=$2 AND document_id=$3",[JSON.stringify([{page:1,text:"Changed extraction fixture.",source:"text-layer",confidence:null}]),records[0].tenant.id,doc.id]);
+   const stale=await (await request(a,"GET","/drafts/"+draftId)).json();assert.equal(stale.references.find(r=>r.id===anchored.id).anchorStatus,"stale");
+   assert.equal(stale.references.find(r=>r.id===anchored.id).reviewState,"unreviewed");
+   assert.equal((await request(a,"PATCH","/drafts/"+draftId+"/references/"+anchored.id,{revision:anchored.revision,reviewed:true})).status(),409);
+   const stillOriginal=await request(a,"GET","/documents/"+doc.id+"/file");assert.deepEqual(await stillOriginal.body(),bytes);
+   console.log("DRAFT BROWSER PASS: real local PDF extraction, structured editing, undo/redo, citations, notes, section links, table, persisted/reloaded draft, source integrity, cross-tenant denial, conflict and stale anchors.");
+ }catch(e){console.error("Draft fixture failed at "+phase+": "+String(e.message).split("\n")[0].slice(0,200));throw Error("Draft fixture failed at "+phase);}
+ finally{await browser?.close().catch(()=>{});await pool.end();if(vite)await vite.close();if(apiServer)await new Promise(resolve=>apiServer.close(()=>resolve()));await closeDatabase();}
+});
+
