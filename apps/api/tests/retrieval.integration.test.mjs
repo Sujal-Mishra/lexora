@@ -35,8 +35,17 @@ test("migrated PostgreSQL pgvector SQL, index generations and authenticated pass
     const q=(sql,params=[])=>pool.query(sql,params);
     const fakeVector=(s)=>{let n=/cheque|चेक|138|१३८/i.test(s)?0:/civ-2026/i.test(s)?1:2;return Array.from({length:384},(_,i)=>i===n?1:0);};
     // Deterministic synthetic vectors exercise actual cosine SQL and rank fusion, NOT an E5 quality claim.
-    const embedder={modelId:"synthetic-fixture",revision:"v1",quantization:"none-fixture",embeddingSpace:"synthetic-fixture:v1:normalized384",tokenCounter:{id:"synthetic-tokenizer-v1",count:s=>Math.ceil(s.length/2)+2},embedDocuments:async texts=>texts.map(fakeVector),embedQueries:async texts=>texts.map(fakeVector)};
-    configureRetrievalEmbedder(embedder);
+    let embedder={modelId:"synthetic-fixture",revision:"v1",quantization:"none-fixture",embeddingSpace:"synthetic-fixture:v1:normalized384",tokenCounter:{id:"synthetic-tokenizer-v1",count:s=>Math.ceil(s.length/2)+2},embedDocuments:async texts=>texts.map(fakeVector),embedQueries:async texts=>texts.map(fakeVector)};
+    // This same disposable database proof can use the real local pinned int8 adapter.
+    // No substitute model is permitted if the operator explicitly requests real assets.
+    const actualE5=process.env.LEXORA_TEST_REAL_E5==="1";
+    let realModel,disposeReal;
+    if(actualE5){const { getLocalRetrievalEmbedder,disposeLocalRetrievalEmbedder }=await import("../dist/services/retrievalEmbeddingRuntime.js");
+      disposeReal=disposeLocalRetrievalEmbedder;
+      realModel=await getLocalRetrievalEmbedder();
+      embedder=realModel;
+      console.info("Verified real model",embedder.metadata.modelId,embedder.metadata.quantization,embedder.metadata.dimensions);}
+    if(!actualE5)configureRetrievalEmbedder(embedder);
     async function tenant(label,role="admin"){
       const tenantId=randomUUID(),id=randomUUID(),token=randomBytes(32).toString("hex");
       await q("insert into tenants(id,name) values($1,$2)",[tenantId,"Synthetic "+label]);
@@ -70,14 +79,21 @@ test("migrated PostgreSQL pgvector SQL, index generations and authenticated pass
       const exact=await searchPassages(alpha.tenantId,{query:"CIV–2026–0147",mode:"hybrid"},embedder);
       assert.equal(exact.results[0].documentId,docket);assert.equal(exact.results[0].rank.exactRank,1);
       const h=await searchPassages(alpha.tenantId,{query:"cheque bounce notice",mode:"hybrid"},embedder);
-      assert.ok(h.results.some(r=>r.documentId===en));assert.ok(h.results.some(r=>r.documentId===hi));assert.ok(h.results.every(r=>r.documentId!==foreign));
-      const response=await req(alpha,"/passages","POST",{query:"Section 138(1)",mode:"lexical"});
+      assert.ok(h.results.some(r=>r.documentId===en));
+      if(actualE5){assert.equal(h.mode,"hybrid");assert.equal(h.semanticIndexedDocuments,4);assert.ok(h.results.some(r=>r.rank.semanticRank!==null));
+        const actualQuery=await searchPassages(alpha.tenantId,{query:"चेक अनादरण की सूचना",mode:"hybrid"},embedder);
+        assert.ok([hi,en].includes(actualQuery.results[0].documentId));}
+      assert.ok(h.results.some(r=>r.documentId===hi));assert.ok(h.results.every(r=>r.documentId!==foreign));
+      const oldModel=await searchPassages(alpha.tenantId,{query:"cheque",mode:"hybrid"},{...embedder,embeddingSpace:"different-verified-model"});
+      assert.equal(oldModel.mode,"lexical");assert.equal(oldModel.semanticIndexedDocuments,0);assert.ok(oldModel.results.every(r=>r.rank.semanticRank===null));
+      const response=await req(alpha,"/passages","POST",{query:"Section 138(1)",mode:actualE5?"hybrid":"lexical"});
       assert.equal(response.status,200);const result=await response.json();const hit=result.results[0];assert.equal(hit.documentId,en);
       assert.equal((await req(beta,"/passages/"+hit.id+"/context")).status,404);
       assert.equal((await req(staff,"/documents/"+en+"/reindex","POST")).status,403);
       assert.equal((await req(beta,"/documents/"+en+"/reindex","POST")).status,404);
       assert.equal((await req(alpha,"/passages","POST",{query:"cheque",documentId:foreign})).status,200);
       assert.equal((await (await req(alpha,"/passages","POST",{query:"cheque",documentId:foreign})).json()).results.length,0);
+      await assert.rejects(()=>q("update retrieval_children set embedding=$2::vector where id=$1",[hit.id,JSON.stringify(Array(384).fill(0))]));
       const context=await expandPassage(alpha.tenantId,hit.id);assert.match(context.context.text,/written demand notice/);assert.equal(context.context.completeParent,true);
       const before=await q("select generation from retrieval_indexes where document_id=$1",[en]);
       await q("update document_extractions set page_results=page_results where document_id=$1",[en]);
@@ -113,6 +129,6 @@ test("migrated PostgreSQL pgvector SQL, index generations and authenticated pass
       assert.ok(unrelatedHit);
       await q("update retrieval_children set text='tampered synthetic' where id=$1",[unrelatedHit.id]);
       await assert.rejects(()=>expandPassage(alpha.tenantId,unrelatedHit.id),/CITATION_MISMATCH/);
-    }finally{await pool.end();await closeDatabase();}
+    }finally{await disposeReal?.();await pool.end();await closeDatabase();}
   }finally{await server.stop();await db.close();}
 });

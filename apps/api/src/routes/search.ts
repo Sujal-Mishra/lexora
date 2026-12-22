@@ -24,6 +24,8 @@ import { z } from "zod";
 import { requireCounsel } from "../middlewares/auth.js";
 import { expandPassage, searchPassages } from "../services/retrievalSearch.js";
 import { requestReindex,type RetrievalEmbedder } from "../services/retrievalIndex.js";
+import { getLocalRetrievalEmbedder } from "../services/retrievalEmbeddingRuntime.js";
+import { E5TokenLimitError } from "../services/embeddingService.js";
 // Only trusted server startup wiring may configure the local embedder. No HTTP-provided vectors/metadata.
 let retrievalEmbedder:RetrievalEmbedder|undefined;
 export function configureRetrievalEmbedder(embedder:RetrievalEmbedder) { retrievalEmbedder=embedder; }
@@ -52,9 +54,10 @@ searchRoutes.post("/passages",async c=>{
   }catch{return c.json({error:"Invalid query"},400);}
   const parsed=passageQuery.safeParse(body);
   if(!parsed.success)return c.json({error:"Invalid query"},400);
-  if(parsed.data.mode==="hybrid"&&!retrievalEmbedder)return c.json({error:"Local semantic model unavailable"},503);
-  try{return c.json(await searchPassages(c.get("tenantId"),parsed.data,retrievalEmbedder));}
-  catch(error){if(error instanceof RangeError)return c.json({error:"Invalid query"},400);throw error;}
+  let model=retrievalEmbedder;
+  if(parsed.data.mode==="hybrid"&&!model){try{model=await getLocalRetrievalEmbedder();}catch{return c.json({error:"Local semantic model unavailable"},503);}}
+  try{return c.json(await searchPassages(c.get("tenantId"),parsed.data,model));}
+  catch(error){if(error instanceof RangeError||error instanceof E5TokenLimitError)return c.json({error:"Invalid or too long query"},400);throw error;}
 });
 searchRoutes.get("/passages/:id/context",async c=>{
   if(!retrievalEnabled())return c.json({error:"Passage search is not enabled"},503);

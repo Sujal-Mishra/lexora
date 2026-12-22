@@ -22,7 +22,7 @@ const live=(j:IndexRow)=>and(scope(j),eq(retrievalIndexes.status,"running"),eq(r
 // No model execution while holding database transaction/locks. Claim one bounded job, then fence all writes.
 export async function claimRetrievalIndex():Promise<IndexRow|null>{
   return database().transaction(async tx=>{
-    await tx.execute(sql`update retrieval_indexes set status='failed',lease_token=null,lease_until=null,updated_at=clock_timestamp() where status='running' and attempts>=3 and lease_until<=clock_timestamp()`);
+    await tx.execute(sql`update retrieval_indexes set status='failed',lease_token=null,lease_until=null,updated_at=clock_timestamp() where document_id in (select document_id from retrieval_indexes where status='running' and attempts>=3 and lease_until<=clock_timestamp() order by lease_until,document_id limit 100 for update skip locked)`);
     const [job]=await tx.select().from(retrievalIndexes)
       .where(sql`(${retrievalIndexes.status} in ('queued','retry') and ${retrievalIndexes.nextAttemptAt}<=clock_timestamp() or ${retrievalIndexes.status}='running' and ${retrievalIndexes.leaseUntil}<=clock_timestamp()) and ${retrievalIndexes.attempts}<3 and exists(select 1 from documents d where d.id=${retrievalIndexes.documentId} and d.tenant_id=${retrievalIndexes.tenantId} and d.status='ready' and d.deleted_at is null)`)
       .orderBy(retrievalIndexes.nextAttemptAt,retrievalIndexes.documentId).limit(1).for("update",{skipLocked:true});
