@@ -31,3 +31,5 @@ Thumbs.db
 uploads/
 apps/api/uploads/
 *.traineddata
+
+.ocr-runtime/

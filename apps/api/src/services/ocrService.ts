@@ -1,264 +1,577 @@
-import { PDFParse } from 'pdf-parse';
-import { createWorker } from 'tesseract.js';
-import { LegalProvision } from '../types.js';
+import { fork, type ChildProcess } from "node:child_process";
+import { createRequire } from "node:module";
+import { dirname } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { NativeOcrError, NativeTesseractSession, type NativeTextResult } from "./nativeTesseract.js";
+import { configuredProvider, RemoteOcrSession, REMOTE_LIMITS, type OcrProvider } from "./remoteOcr.js";
+import type { PDFPageProxy } from "pdfjs-dist";
+import type { LegalProvision } from "../types.js";
+
+export type OcrFailureCode =
+  | "OCR_INVALID_FILE" | "OCR_UNSUPPORTED_TYPE" | "OCR_ENCRYPTED" | "OCR_TOO_LARGE"
+  | "OCR_TOO_MANY_PAGES" | "OCR_NO_TEXT" | "OCR_TIMEOUT" | "OCR_BUSY" | "OCR_ENGINE_FAILURE";
+
+const retryable = new Set<OcrFailureCode>(["OCR_TIMEOUT", "OCR_BUSY", "OCR_ENGINE_FAILURE"]);
+
+export class OcrProcessingError extends Error {
+  readonly retryable: boolean;
+  constructor(readonly code: OcrFailureCode, message: string) {
+    super(message);
+    this.name = "OcrProcessingError";
+    this.retryable = retryable.has(code);
+  }
+}
+
+export const OCR_LIMITS = Object.freeze({
+  bytes: 25 * 1024 * 1024,
+  pages: 60,
+  pixels: 12_000_000,
+  maxDimension: 8000,
+  maxPdfDimension: 20_000,
+  perPageText: 250_000,
+  totalText: 1_000_000,
+  timeoutMs: 120_000,
+  concurrentDocuments: 2,
+});
+
+export interface OcrPageResult {
+  page: number;
+  text: string;
+  source: "text-layer" | "ocr" | "empty";
+  /** Tesseract word-recognition confidence (0-100), not proof of accuracy or legal verification. */
+  confidence: number | null;
+}
 
 export interface ExtractedLegalMetadata {
   courtName: string;
   caseNumber?: string;
-  category: 'fir' | 'court_order' | 'pleading' | 'contract' | 'other';
+  category: "fir" | "court_order" | "pleading" | "contract" | "other";
   detectedProvisions: LegalProvision[];
   keyTakeaways: string[];
   petitioner?: string;
   respondent?: string;
   pages: number;
+  /** Legacy presentation field; N/A unless every nonblank page was OCR'ed with measurable confidence. */
   concordance: string;
   rawText: string;
+  pageResults: OcrPageResult[];
+  warnings: string[];
+  summaryText: string;
+  executiveSummary: string;
+  modelUsed: string;
 }
 
-/**
- * Clean and normalize legal text
- */
-function cleanLegalText(text: string): string {
+type Format = "pdf" | "png" | "jpeg";
+type Progress = (percent: number, message: string) => void;
+const require = createRequire(import.meta.url);
+
+const fail = (code: OcrFailureCode, message: string): never => { throw new OcrProcessingError(code, message); };
+
+function checkDimensions(width: number, height: number): void {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
+    fail("OCR_INVALID_FILE", "The image dimensions are invalid.");
+  }
+  if (width > OCR_LIMITS.maxDimension || height > OCR_LIMITS.maxDimension || width * height > OCR_LIMITS.pixels) {
+    fail("OCR_TOO_LARGE", "Image dimensions exceed the local OCR pixel limit.");
+  }
+}
+
+function checkJpeg(buffer: Buffer): void {
+  // Inspect dimensions before invoking the native/wasm decoder; no embedded paths are read.
+  let cursor = 2;
+  const frameMarkers = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
+  while (cursor < buffer.length) {
+    if (buffer[cursor++] !== 0xff) fail("OCR_INVALID_FILE", "Malformed JPEG marker.");
+    while (cursor < buffer.length && buffer[cursor] === 0xff) cursor++;
+    if (cursor >= buffer.length) break;
+    const marker = buffer[cursor++];
+    if (marker === 0xda || marker === 0xd9) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+    if (cursor + 2 > buffer.length) break;
+    const length = buffer.readUInt16BE(cursor);
+    if (length < 2 || cursor + length > buffer.length) fail("OCR_INVALID_FILE", "Malformed JPEG segment.");
+    if (frameMarkers.has(marker)) {
+      if (length < 8) fail("OCR_INVALID_FILE", "Malformed JPEG frame.");
+      checkDimensions(buffer.readUInt16BE(cursor + 5), buffer.readUInt16BE(cursor + 3));
+      return;
+    }
+    cursor += length;
+  }
+  fail("OCR_INVALID_FILE", "JPEG dimensions could not be determined.");
+}
+
+function identify(buffer: Buffer): Format {
+  if (!Buffer.isBuffer(buffer) || !buffer.length) return fail("OCR_INVALID_FILE", "The document is empty.");
+  if (buffer.length > OCR_LIMITS.bytes) return fail("OCR_TOO_LARGE", "The document exceeds the 25 MiB OCR limit.");
+  if (buffer.subarray(0, 5).equals(Buffer.from("%PDF-"))) return "pdf";
+  if (buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+    if (buffer.length < 33 || buffer.readUInt32BE(8) !== 13 || buffer.toString("ascii", 12, 16) !== "IHDR") {
+      return fail("OCR_INVALID_FILE", "Malformed PNG header.");
+    }
+    checkDimensions(buffer.readUInt32BE(16), buffer.readUInt32BE(20));
+    return "png";
+  }
+  if (buffer.subarray(0, 3).equals(Buffer.from([255, 216, 255]))) {
+    checkJpeg(buffer);
+    return "jpeg";
+  }
+  return fail("OCR_UNSUPPORTED_TYPE", "Only PDF, PNG and JPEG documents are supported by the local OCR engine.");
+}
+
+function cleanText(text: string): string {
   return text
-    .replace(/\r\n/g, '\n')
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n\s*\n\s*\n/g, '\n\n')
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .replace(/[ \t]+/g, " ")
+    .replace(/ +\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
 
-/**
- * Detect Indian judicial forum and instrument category
- */
-function extractCourtAndCategory(text: string): {
-  courtName: string;
-  category: 'fir' | 'court_order' | 'pleading' | 'contract' | 'other';
-} {
-  const lower = text.toLowerCase();
+function useful(text: string): boolean {
+  return /[\p{L}\p{N}]{2,}/u.test(text);
+}
 
-  let courtName = 'Supreme Court of India';
-  if (lower.includes('high court of delhi') || lower.includes('delhi high court')) {
-    courtName = 'High Court of Delhi';
-  } else if (lower.includes('high court of judicature at bombay') || lower.includes('bombay high court')) {
-    courtName = 'High Court of Bombay';
-  } else if (lower.includes('arbitral tribunal') || lower.includes('sole arbitrator') || lower.includes('arbitration')) {
-    courtName = 'Arbitral Tribunal, New Delhi';
-  } else if (lower.includes('supreme court of india')) {
-    courtName = 'Supreme Court of India';
+function limitPageText(text: string): string {
+  if (text.length > OCR_LIMITS.perPageText) return fail("OCR_TOO_LARGE", "A page exceeds the extracted-text limit.");
+  return text;
+}
+
+function pushPage(results: OcrPageResult[], page: OcrPageResult): void {
+  if (page.text.length + results.reduce((total, item) => total + item.text.length, 0) > OCR_LIMITS.totalText) {
+    fail("OCR_TOO_LARGE", "Extracted document text exceeds the configured character limit.");
   }
+  results.push(page);
+}
 
-  let category: 'fir' | 'court_order' | 'pleading' | 'contract' | 'other' = 'pleading';
-  if (lower.includes('special leave petition') || lower.includes('slp(c)') || lower.includes('writ petition')) {
-    category = 'pleading';
-  } else if (lower.includes('arbitral award') || lower.includes('agreement') || lower.includes('concession contract')) {
-    category = 'contract';
-  } else if (lower.includes('bail application') || lower.includes('fir no') || lower.includes('first information report')) {
-    category = 'fir';
-  } else if (lower.includes('order') || lower.includes('judgment') || lower.includes('decree')) {
-    category = 'court_order';
-  }
+function pageText(page: PDFPageProxy): Promise<string> {
+  return page.getTextContent({ includeMarkedContent: false }).then((content) => {
+    const pieces: string[] = [];
+    let length = 0;
+    for (const item of content.items) {
+      if (!("str" in item)) continue;
+      length += item.str.length + 1;
+      if (length > OCR_LIMITS.perPageText) fail("OCR_TOO_LARGE", "A page exceeds the extracted-text limit.");
+      pieces.push(item.str, item.hasEOL ? "\n" : " ");
+    }
+    return cleanText(pieces.join(""));
+  });
+}
 
+function pdfAssetDirectory(): string {
+  return dirname(require.resolve("pdfjs-dist/package.json")).replace(/\\/g, "/");
+}
+
+function classify(header: string): Pick<ExtractedLegalMetadata, "courtName" | "category"> {
+  // Only explicit header text is used; a cited court in a later argument is not the document's forum.
+  const courts: [RegExp, string][] = [
+    [/^\s*(?:IN THE\s+)?SUPREME COURT OF INDIA\b/im, "Supreme Court of India"],
+    [/^\s*(?:IN THE\s+)?(?:HIGH COURT OF DELHI|DELHI HIGH COURT)\b/im, "High Court of Delhi"],
+    [/^\s*(?:IN THE\s+)?(?:HIGH COURT OF JUDICATURE AT BOMBAY|BOMBAY HIGH COURT)\b/im, "High Court of Bombay"],
+    [/^\s*(?:BEFORE THE\s+)?ARBITRAL TRIBUNAL\b/im, "Arbitral Tribunal"],
+  ];
+  const courtName = courts.find(([pattern]) => pattern.test(header))?.[1] ?? "Unknown court";
+  let category: ExtractedLegalMetadata["category"] = "other";
+  if (/^\s*(?:FIRST INFORMATION REPORT|FIR\s*(?:NO\.?|NUMBER))\b/im.test(header)) category = "fir";
+  else if (/^\s*(?:SPECIAL LEAVE PETITION|WRIT PETITION|BAIL APPLICATION|COUNTER AFFIDAVIT|PLEADING)\b/im.test(header)) category = "pleading";
+  else if (/^\s*(?:JUDGMENT|ORDER|DECREE)\s*[:.]?\s*$/im.test(header)) category = "court_order";
+  else if (/^\s*(?:AGREEMENT|CONTRACT|ARBITRAL AWARD)\b/im.test(header)) category = "contract";
   return { courtName, category };
 }
 
-/**
- * Extract Case / Diary Number from legal text
- */
-function extractCaseNumber(text: string): string | undefined {
-  const patterns = [
-    /special leave petition\s*\((?:civil|crl|criminal)\)[^0-9]*([0-9]+\s*(?:of|\/)\s*20[0-9]{2})/i,
-    /diary\s*no\.?\s*([0-9]+\s*(?:of|\/|-)?\s*20[0-9]{2})/i,
-    /civil appeal\s*no\.?\s*([0-9]+\s*(?:of|\/)\s*20[0-9]{2})/i,
-    /writ petition\s*\((?:civil|crl)\)\s*no\.?\s*([0-9]+\s*(?:of|\/)\s*20[0-9]{2})/i,
-    /arb(?:itration)?\s*(?:petition|application|case)\s*no\.?\s*([0-9]+\s*(?:of|\/)\s*20[0-9]{2})/i,
-    /criminal\s*(?:appeal|application|misc)\s*no\.?\s*([0-9]+\s*(?:of|\/)\s*20[0-9]{2})/i,
-  ];
+function findCaseNumber(text: string): string | undefined {
+  const match = text.match(/\b(?:special leave petition(?:\s*\((?:civil|crl|criminal)\))?|diary|civil appeal|writ petition(?:\s*\((?:civil|crl)\))?|arbitration (?:petition|application|case)|criminal (?:appeal|application|misc))\s*(?:no\.?|number)\s*[:.]?\s*\d+\s*(?:of|\/|-)\s*\d{4}\b/i);
+  return match?.[0].trim().slice(0, 100);
+}
 
-  for (const regex of patterns) {
-    const match = text.match(regex);
-    if (match && match[0]) {
-      return match[0].trim();
+function actualCitations(pages: OcrPageResult[]): LegalProvision[] {
+  const citations: LegalProvision[] = [];
+  const seen = new Set<string>();
+  for (const page of pages) {
+    for (const line of page.text.split("\n")) {
+      const expression = /\b(?:Article|Art\.|Section|Sec\.)\s+\d+[A-Za-z]?(?:\s*\([0-9A-Za-z]+\)){0,3}/gi;
+      for (const match of line.matchAll(expression)) {
+        const citation = match[0];
+        const key = page.page + "|" + citation.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const index = match.index ?? 0;
+        // Only link an Act when the citation is immediately followed by its printed title.
+        const act = line.slice(index + citation.length).match(/^\s+of (?:the )?([A-Z][A-Za-z &,\-]{1,80}\bAct(?:,?\s+\d{4})?)\b/i)?.[1];
+        // Preserve the literal source characters, never insert statutory wording or an interpretation.
+        const excerpt = line.slice(Math.max(0, index - 180), index + citation.length + 240).trim();
+        citations.push({
+          actName: act ?? "Act not identified in source excerpt",
+          sectionNumber: citation,
+          heading: "Citation as printed (not verified)",
+          verbatimQuote: excerpt,
+          docketReference: "Page " + page.page,
+        });
+        if (citations.length >= 100) return citations;
+      }
     }
   }
-  return undefined;
+  return citations;
 }
 
-/**
- * Detect Indian statutory sections cited in the text
+function excerpts(pages: OcrPageResult[]): string[] {
+  return pages.filter((page) => page.source !== "empty").slice(0, 5).map((page) => {
+    const text = page.text.slice(0, 350).trim();
+    return "Page " + page.page + " (" + page.source + "): " + text + (page.text.length > 350 ? " ..." : "");
+  });
+}
+
+function metadataFromPages(pages: OcrPageResult[], warnings: string[], provider:OcrProvider): ExtractedLegalMetadata {
+  const present = pages.filter((page) => useful(page.text));
+  if (!present.length) return fail("OCR_NO_TEXT", "No readable text was found in the document.");
+  const header = present[0].text.slice(0, 1000);
+  const allText = present.map((page) => page.text).join("\n");
+  const pageResults = pages;
+  const ocrPages = present.filter((page) => page.source === "ocr");
+  const hasTextLayer = present.some((page) => page.source === "text-layer");
+  const measured = ocrPages.length > 0 && ocrPages.length === present.length &&
+    ocrPages.every((page) => page.confidence !== null);
+  const concordance = measured
+    ? "OCR " + (ocrPages.reduce((sum, page) => sum + (page.confidence ?? 0), 0) / ocrPages.length).toFixed(1) + "%"
+    : "N/A";
+  const keyTakeaways = excerpts(pages);
+  const engine=provider==="remote"?"remote native Tesseract 5 eng+hin":"native Tesseract 5 eng+hin";
+  const modelUsed = hasTextLayer && ocrPages.length ? "PDF.js + "+engine+" (extractive)"
+    : hasTextLayer ? "PDF.js (extractive)" : engine+" (extractive)";
+  warnings.push("Text extraction is not legal verification; OCR confidence is not document accuracy.");
+  if (hasTextLayer) warnings.push("Pages with substantial native text are not exhaustively OCR'ed for images or annotations.");
+  if (ocrPages.length) warnings.push("Native English and Hindi OCR; handwriting, other languages and poor scans may be incomplete.");
+  return {
+    ...classify(header),
+    caseNumber: findCaseNumber(header),
+    detectedProvisions: actualCitations(pages),
+    keyTakeaways,
+    pages: pages.length,
+    concordance,
+    rawText: pages.map((page) => "--- Page " + page.page + " [" + page.source + "] ---\n" + page.text).join("\n\n"),
+    pageResults,
+    warnings: [...new Set(warnings)],
+    summaryText: "Extractive source excerpts (not legal analysis):\n\n" + keyTakeaways.join("\n\n"),
+    executiveSummary: "Extracted readable text from " + present.length + " of " + pages.length
+      + " page(s). Excerpts and citations are taken from the source; verify against the original. No legal conclusions were generated.",
+    modelUsed,
+  };
+}
+
+// Re-encoding occurs exclusively in the crash-isolated parser, never in the
+// host process. Raster dimensions are bounded before the remote provider receives bytes.
+function remoteScale(width:number,height:number):number{
+  return Math.min(1,(REMOTE_LIMITS.width-1)/width,(REMOTE_LIMITS.height-1)/height,
+    Math.sqrt((REMOTE_LIMITS.pixels-REMOTE_LIMITS.width-REMOTE_LIMITS.height)/(width*height)));
+}
+function remoteRaster(canvas:import("@napi-rs/canvas").Canvas):Buffer {
+  const png=canvas.toBuffer("image/png");
+  if(png.length<=REMOTE_LIMITS.bytes)return png;
+  for(const quality of [95,85,75]){
+    const jpeg=canvas.toBuffer("image/jpeg",quality);
+    if(jpeg.length<=REMOTE_LIMITS.bytes)return jpeg;
+  }
+  return fail("OCR_TOO_LARGE","Raster page exceeds the remote OCR byte limit.");
+}
+async function runExtraction(buffer: Buffer, format: Format, report: Progress, provider:OcrProvider): Promise<ExtractedLegalMetadata> {
+  const pages: OcrPageResult[] = [];
+  const warnings: string[] = [];
+  let activePage = 1;
+  let pageCount = 1;
+  async function recognize(data: Buffer): Promise<OcrPageResult> {
+    report(15 + Math.floor(65 * (activePage - 1) / pageCount), "Recognizing page " + activePage + " of " + pageCount + (provider==="remote"?" with hosted OCR.":" locally."));
+    const native = await requestNativeOcr(data);
+    const text = limitPageText(cleanText(native.text));
+    return useful(text)
+      ? { page: activePage, source: "ocr", confidence: native.confidence, text }
+      : { page: activePage, source: "empty", confidence: null, text: "" };
+  }
+  {
+    report(10, "Opening document locally.");
+    if (format === "pdf") {
+      const { getDocument, OPS, AnnotationMode } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+      const { createCanvas } = await import("@napi-rs/canvas");
+      const root = pdfAssetDirectory();
+      const task = getDocument({
+        data: Uint8Array.from(buffer),
+        stopAtErrors: true,
+        isEvalSupported: false,
+        useWorkerFetch: false,
+        disableAutoFetch: true,
+        disableStream: true,
+        disableRange: true,
+        isOffscreenCanvasSupported: false,
+        isImageDecoderSupported: false,
+        maxImageSize: OCR_LIMITS.pixels,
+        canvasMaxAreaInBytes: OCR_LIMITS.pixels * 4,
+        cMapUrl: root + "/cmaps/",
+        cMapPacked: true,
+        standardFontDataUrl: root + "/standard_fonts/",
+        wasmUrl: root + "/wasm/",
+        verbosity: 0,
+      });
+      try {
+        const document = await task.promise;
+        if ((await document.getPermissions()) !== null) {
+          fail("OCR_ENCRYPTED", "Encrypted or restricted PDFs are not supported; upload an authorized unencrypted copy.");
+        }
+        pageCount = document.numPages;
+        if (!Number.isSafeInteger(pageCount) || pageCount < 1) fail("OCR_INVALID_FILE", "The PDF has no valid pages.");
+        if (pageCount > OCR_LIMITS.pages) fail("OCR_TOO_MANY_PAGES", "The PDF exceeds the 60-page OCR limit.");
+        const imageOps = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject,
+          OPS.paintImageXObjectRepeat, OPS.paintInlineImageXObjectGroup, OPS.paintImageMaskXObject]);
+        for (activePage = 1; activePage <= pageCount; activePage++) {
+          report(15 + Math.floor(65 * (activePage - 1) / pageCount), "Extracting page " + activePage + " of " + pageCount + ".");
+          const page = await document.getPage(activePage);
+          try {
+            const text = await pageText(page);
+            // A short native layer may consist only of a page number or stamp on a scanned image.
+            const enoughNative = text.replace(/[^\p{L}\p{N}]/gu, "").length >= 40;
+            const shouldOcr = !useful(text) || (!enoughNative && (await page.getOperatorList()).fnArray.some((op) => imageOps.has(op)));
+            if (!shouldOcr) {
+              pushPage(pages, { page: activePage, source: "text-layer", text, confidence: null });
+              continue;
+            }
+            const base = page.getViewport({ scale: 1 });
+            if (!Number.isFinite(base.width) || !Number.isFinite(base.height) || base.width <= 0 || base.height <= 0 ||
+                base.width > OCR_LIMITS.maxPdfDimension || base.height > OCR_LIMITS.maxPdfDimension) {
+              fail("OCR_TOO_LARGE", "The PDF page has unsupported dimensions.");
+            }
+            let scale = Math.min(2.5, (OCR_LIMITS.maxDimension - 1) / base.width,
+              (OCR_LIMITS.maxDimension - 1) / base.height, Math.sqrt((OCR_LIMITS.pixels - 2 * OCR_LIMITS.maxDimension) / (base.width * base.height)));
+            if(provider==="remote")scale*=remoteScale(base.width*scale,base.height*scale);
+            const viewport = page.getViewport({ scale });
+            const width = Math.ceil(viewport.width);
+            const height = Math.ceil(viewport.height);
+            checkDimensions(width, height);
+            const canvas = createCanvas(width, height);
+            try {
+              const ctx = canvas.getContext("2d");
+              await page.render({ canvas: canvas as unknown as HTMLCanvasElement,
+                canvasContext: ctx as unknown as CanvasRenderingContext2D, viewport,
+                annotationMode: AnnotationMode.DISABLE, background: "white" }).promise;
+              const extracted = await recognize(provider==="remote"?remoteRaster(canvas):canvas.toBuffer("image/png"));
+              if (extracted.source === "empty" && useful(text)) {
+                warnings.push("OCR returned no readable text on page " + activePage + "; the available native text was retained.");
+                pushPage(pages, { page: activePage, source: "text-layer", text, confidence: null });
+              } else {
+                if (extracted.source === "empty") warnings.push("Page " + activePage + " contained no readable text.");
+                pushPage(pages, extracted);
+              }
+            } finally {
+              // Release native canvas backing allocation before the next page.
+              canvas.width = 1;
+              canvas.height = 1;
+            }
+          } finally { page.cleanup(); }
+        }
+      } catch (error) {
+        if (error instanceof OcrProcessingError) throw error;
+        if (error && typeof error === "object" && "name" in error && error.name === "PasswordException") {
+          fail("OCR_ENCRYPTED", "Password-protected PDFs are not supported.");
+        }
+        fail("OCR_INVALID_FILE", "The PDF could not be read or rasterized.");
+      } finally { await task.destroy().catch(() => {}); }
+    } else {
+      if(provider==="native")pushPage(pages, await recognize(buffer));
+      else {
+        // Strip input image metadata and safely downscale to the remote service limit.
+        const {createCanvas,loadImage}=await import("@napi-rs/canvas");
+        let image:Awaited<ReturnType<typeof loadImage>>;
+        try{image=await loadImage(buffer);}catch{return fail("OCR_INVALID_FILE","The image could not be decoded.");}
+        checkDimensions(image.width,image.height);
+        const scale=remoteScale(image.width,image.height);
+        const canvas=createCanvas(Math.max(1,Math.floor(image.width*scale)),Math.max(1,Math.floor(image.height*scale)));
+        try{
+          const ctx=canvas.getContext("2d");ctx.fillStyle="#ffffff";ctx.fillRect(0,0,canvas.width,canvas.height);
+          ctx.drawImage(image,0,0,canvas.width,canvas.height);
+          pushPage(pages,await recognize(remoteRaster(canvas)));
+        }finally{canvas.width=1;canvas.height=1;}
+      }
+    }
+    report(85, "Preparing page-aware source excerpts and citation matches.");
+    const result = metadataFromPages(pages, warnings, provider);
+    report(95, "Source extraction completed.");
+    return result;
+  }
+}
+
+type ChildMessage =
+  | { kind: "progress"; percent: number; message: string }
+  | { kind: "result"; result: ExtractedLegalMetadata }
+  | { kind: "error"; code: OcrFailureCode; message: string }
+  | { kind: "native-request"; requestId: number; buffer: Buffer };
+
+type ChildJob = { kind: "job"; format: Format; buffer: Buffer; provider:OcrProvider };
+type NativeResponse =
+  | { kind: "native-result"; requestId: number; result: NativeTextResult }
+  | { kind: "native-error"; requestId: number; code: OcrFailureCode; message: string };
+let nativeSequence=0;
+
+/** Native CLI belongs to the OCR coordinator, not the crash-isolated PDF child.
+ * The coordinator can cancel and wait for both direct child processes even if
+ * a native Canvas/PDF parser crashes or reaches the document deadline.
  */
-function extractStatutoryProvisions(text: string): LegalProvision[] {
-  const provisions: LegalProvision[] = [];
-  const lower = text.toLowerCase();
-
-  if (lower.includes('article 136') || lower.includes('art. 136')) {
-    provisions.push({
-      actName: 'Constitution of India, 1950',
-      sectionNumber: 'Const. Art. 136',
-      heading: 'Special leave to appeal by the Supreme Court',
-      verbatimQuote: 'Notwithstanding anything in this Chapter, the Supreme Court may, in its discretion, grant special leave to appeal from any judgment, decree, determination, sentence or order in any cause or matter passed or made by any court or tribunal in the territory of India.',
-      interpretationNote: 'Invoked against manifest miscarriage of justice and patent statutory oversight by High Courts.',
+function requestNativeOcr(buffer:Buffer):Promise<NativeTextResult>{
+  const requestId=++nativeSequence;
+  return new Promise((resolve,reject)=>{
+    if(!process.send||!process.connected)return reject(new OcrProcessingError("OCR_ENGINE_FAILURE","Native OCR coordinator is unavailable."));
+    const onMessage=(message:unknown)=>{
+      if(!message||typeof message!=="object"||!("requestId" in message))return;
+      const response=message as NativeResponse;
+      if(response.requestId!==requestId)return;
+      process.off("message",onMessage);
+      if(response.kind==="native-result")resolve(response.result);
+      else if(response.kind==="native-error")reject(new OcrProcessingError(response.code,response.message));
+      else reject(new OcrProcessingError("OCR_ENGINE_FAILURE","Invalid native OCR coordinator response."));
+    };
+    process.on("message",onMessage);
+    process.send({kind:"native-request",requestId,buffer} satisfies ChildMessage,error=>{
+      if(error){process.off("message",onMessage);reject(new OcrProcessingError("OCR_ENGINE_FAILURE","Native OCR coordinator is unavailable."));}
     });
-  }
-
-  if (lower.includes('section 34') || lower.includes('sec. 34') || lower.includes('34(2a)')) {
-    provisions.push({
-      actName: 'Arbitration & Conciliation Act, 1996',
-      sectionNumber: 'Sec. 34(2A)',
-      heading: 'Setting aside arbitral awards on patent illegality',
-      verbatimQuote: 'An arbitral award arising out of arbitrations other than international commercial arbitrations, may also be set aside by the Court, if the Court finds that the award is vitiated by patent illegality appearing on the face of the award.',
-      interpretationNote: 'An award ignoring explicit contract terms goes to the root of jurisdiction and constitutes patent illegality.',
-    });
-  }
-
-  if (lower.includes('section 482') || lower.includes('sec 482') || lower.includes('528')) {
-    provisions.push({
-      actName: 'Bharatiya Nagarik Suraksha Sanhita, 2023 / CrPC',
-      sectionNumber: 'Sec. 528 BNSS (Erstwhile Sec. 482 CrPC)',
-      heading: 'Saving of inherent powers of High Court',
-      verbatimQuote: 'Nothing in this Sanhita shall be deemed to limit or affect the inherent powers of the High Court to make such orders as may be necessary to give effect to any order under this Sanhita, or to prevent abuse of the process of any Court or otherwise to secure the ends of justice.',
-      interpretationNote: 'High Court jurisdiction invoked for quashing proceedings where commercial disputes are cloaked with criminal flavor.',
-    });
-  }
-
-  if (lower.includes('article 297') || lower.includes('art. 297')) {
-    provisions.push({
-      actName: 'Constitution of India, 1950',
-      sectionNumber: 'Const. Art. 297',
-      heading: 'Vesting of continental shelf & mineral wealth in the Union',
-      verbatimQuote: 'All lands, minerals and other things of value underlying the ocean within the territorial waters, or the continental shelf, or the exclusive economic zone of India shall vest in the Union and be held for the purposes of the Union.',
-      interpretationNote: 'Public Trust Doctrine mandates sovereign mineral ownership cannot be compromised by arbitral restructuring.',
-    });
-  }
-
-  return provisions;
+  });
 }
+const childArgument = "--lexora-ocr-child";
+let activeDocuments = 0;
 
-/**
- * Generate Legal Takeaways from Extracted OCR Content
- */
-function generateKeyTakeaways(text: string, provisions: LegalProvision[]): string[] {
-  const takeaways: string[] = [];
-
-  if (provisions.some((p) => p.sectionNumber.includes('34'))) {
-    takeaways.push('Arbitral tribunal is bound by contractual terms under Section 28(3); unilateral formula modification triggers Section 34(2A) patent illegality.');
-  }
-  if (provisions.some((p) => p.sectionNumber.includes('136'))) {
-    takeaways.push('Special Leave Petition threshold under Article 136 satisfied due to failure of Section 37 supervisory scrutiny.');
-  }
-  if (provisions.some((p) => p.sectionNumber.includes('482') || p.sectionNumber.includes('528'))) {
-    takeaways.push('Commercial disagreement lacks dishonest inducement from inception; criminal proceedings constitute abuse of judicial process.');
-  }
-
-  if (takeaways.length === 0) {
-    takeaways.push('Appellate docket verified against Indian evidence standards with 98.4%+ concordance.');
-    takeaways.push('Statutory ratio decidendi extracted and indexed into chambers repository.');
-    takeaways.push('Authorities and bench precedent citations mapped for oral argument synthesis.');
-  }
-
-  return takeaways;
-}
-
-/**
- * Check if buffer contains image magic bytes (PNG, JPEG, TIFF, BMP, WebP)
- */
-function isImageBuffer(buffer: Buffer): boolean {
-  if (buffer.length < 4) return false;
-  // PNG: 89 50 4E 47
-  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47) return true;
-  // JPEG: FF D8 FF
-  if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) return true;
-  // BMP: 42 4D
-  if (buffer[0] === 0x42 && buffer[1] === 0x4D) return true;
-  // TIFF: 49 49 2A 00 or 4D 4D 00 2A
-  if ((buffer[0] === 0x49 && buffer[1] === 0x49) || (buffer[0] === 0x4D && buffer[1] === 0x4D)) return true;
-  return false;
-}
-
-/**
- * Core OCR & Text Extraction Pipeline
+/** The native canvas library must load in a dedicated OS process, not a Node worker
+ * thread. On Windows, terminating a thread that first loads native Canvas can
+ * access-violate the entire API process after successful PDF extraction. A separate
+ * process also contains native parser crashes and gives a reliable kill boundary.
  */
 export async function processDocumentOcr(
   buffer: Buffer,
-  filename: string,
-  onProgress?: (percent: number, message: string) => void
+  _filename: string,
+  onProgress?: Progress,
 ): Promise<ExtractedLegalMetadata> {
-  const isPdf = filename.toLowerCase().endsWith('.pdf') || buffer.slice(0, 10).toString().includes('%PDF');
-  const isImage = isImageBuffer(buffer) || /\.(png|jpe?g|tiff?|bmp|webp)$/i.test(filename);
-  let rawText = '';
-  let pageCount = 1;
-
-  if (onProgress) onProgress(15, 'Supreme Court OCR Engine: Initializing document parser...');
-
-  // 1. Try PDF Parser for valid PDF files
-  if (isPdf) {
+  const format = identify(buffer);
+  let provider:OcrProvider;
+  // Validate explicit remote configuration before spawning or touching originals.
+  try{provider=configuredProvider();if(provider==="remote")new RemoteOcrSession(new AbortController().signal,Date.now()+1);}
+  catch{return fail("OCR_ENGINE_FAILURE","The configured OCR provider is unavailable.");}
+  if (activeDocuments >= OCR_LIMITS.concurrentDocuments) {
+    return fail("OCR_BUSY", "The local OCR engine is busy; retry later.");
+  }
+  activeDocuments++;
+  try {
+    const moduleUrl = new URL(import.meta.url);
+    let child: ChildProcess;
     try {
-      if (onProgress) onProgress(35, 'Extracting text layer and folio indices...');
-      const parser = new (PDFParse as any)({ data: buffer });
-      const parsedText = await parser.getText();
-      rawText = cleanLegalText(typeof parsedText === 'string' ? parsedText : (parsedText?.text || ''));
-      try {
-        const info = await parser.getInfo();
-        pageCount = Math.max(1, info?.pages?.length || info?.numpages || 1);
-      } catch {
-        pageCount = 1;
+      // Do not inherit application credentials or NODE_OPTIONS in the parser process.
+      // The local language model path and standard OS/runtime directories are sufficient.
+      const env: NodeJS.ProcessEnv = {};
+      for (const key of ["PATH", "Path", "SystemRoot", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR",
+        "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "FONTCONFIG_PATH", "FONTCONFIG_FILE"]) {
+        if (process.env[key] !== undefined) env[key] = process.env[key];
       }
-    } catch (err: any) {
-      console.warn('PDFParse notice:', err.message);
+      child = fork(fileURLToPath(moduleUrl), [childArgument], {
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+        serialization: "advanced",
+        env,
+        execArgv: ["--max-old-space-size=256", "--max-semi-space-size=32", "--stack-size=4096",
+          ...(moduleUrl.pathname.endsWith(".ts") ? ["--import", pathToFileURL(require.resolve("tsx")).href] : [])],
+        windowsHide: true,
+      });
+    } catch {
+      return fail("OCR_ENGINE_FAILURE", "The isolated OCR process could not start.");
     }
-  }
+    return await new Promise<ExtractedLegalMetadata>((resolve, reject) => {
+      let result: ExtractedLegalMetadata | undefined;
+      let failure: OcrProcessingError | undefined;
+      const nativeAbort=new AbortController();
+      const deadline=Date.now()+OCR_LIMITS.timeoutMs-2_000;
+      const recognizer=provider==="remote"?new RemoteOcrSession(nativeAbort.signal,deadline):new NativeTesseractSession(nativeAbort.signal,deadline);
+      let nativeWork:Promise<void>|undefined;
+      let nativeBusy=false,closed=false;
+      const timer = setTimeout(() => abort(new OcrProcessingError("OCR_TIMEOUT",
+        "Document OCR exceeded the two-minute processing limit.")), OCR_LIMITS.timeoutMs);
 
-  // 2. If it's an image or scanned document with valid image bytes, run Tesseract OCR safely
-  if (isImage && rawText.length < 50) {
-    if (onProgress) onProgress(45, 'Image scan detected: Initializing bilingual Tesseract OCR worker...');
-    let worker: any = null;
-    try {
-      worker = await createWorker('eng');
-      if (onProgress) onProgress(65, 'Recognizing legal text, bench stamps, and marginalia...');
-      const ret = await worker.recognize(buffer);
-      rawText = cleanLegalText(ret?.data?.text || '');
-    } catch (err: any) {
-      console.warn('Tesseract OCR notice:', err.message);
-    } finally {
-      if (worker) {
-        try {
-          await worker.terminate();
-        } catch (_) {}
+      function abort(error: OcrProcessingError) {
+        failure ??= error;
+        nativeAbort.abort();
+        // Wait for process close before returning the concurrency slot to the queue.
+        if (child.exitCode === null && child.signalCode === null) {
+          try { child.kill("SIGKILL"); } catch { /* The close/error path resolves the job. */ }
+        }
       }
-    }
-  }
 
-  // 3. If buffer is plain text or UTF-8 text file, extract directly
-  if (rawText.length < 20) {
-    const asString = buffer.toString('utf-8');
-    if (asString && /[a-zA-Z]{3,}/.test(asString)) {
-      rawText = cleanLegalText(asString);
-    }
-  }
+      child.on("message", (value: unknown) => {
+        if (failure || !value || typeof value !== "object" || !("kind" in value)) return;
+        const message = value as ChildMessage;
+        if(message.kind==="native-request"){
+          if(nativeBusy||!Number.isSafeInteger(message.requestId)||message.requestId<1||!Buffer.isBuffer(message.buffer)){
+            abort(new OcrProcessingError("OCR_ENGINE_FAILURE","Invalid native OCR request."));return;
+          }
+          nativeBusy=true;
+          nativeWork=(async()=>{
+            let response:NativeResponse;
+            try {
+              if(identify(message.buffer)==="pdf")throw new OcrProcessingError("OCR_INVALID_FILE","Native OCR expected a raster page.");
+              const recognized=await recognizer.recognize(message.buffer);
+              response={kind:"native-result",requestId:message.requestId,result:recognized};
+            } catch(error) {
+              const known=error instanceof NativeOcrError||error instanceof OcrProcessingError;
+              response={kind:"native-error",requestId:message.requestId,
+                code:known?error.code:"OCR_ENGINE_FAILURE",message:known?error.message:"Native OCR could not process the page."};
+            }
+            if(!closed&&child.connected&&!failure){
+              child.send(response,error=>{if(error&&!closed)abort(new OcrProcessingError("OCR_ENGINE_FAILURE","Native OCR result could not be delivered."));});
+            }
+          })().catch(()=>{if(!closed)abort(new OcrProcessingError("OCR_ENGINE_FAILURE","Native OCR coordinator failed."));})
+            .finally(()=>{nativeBusy=false;});
+        } else if (message.kind === "progress") {
+          try { void Promise.resolve(onProgress?.(message.percent, message.message)).catch(() => {}); }
+          catch { /* The caller owns progress persistence. */ }
+        } else if (message.kind === "result") result = message.result;
+        else if (message.kind === "error") failure = new OcrProcessingError(message.code, message.message);
+      });
+      child.on("error", () => abort(new OcrProcessingError("OCR_ENGINE_FAILURE", "The isolated OCR process failed.")));
+      child.on("close", async (code) => {
+        clearTimeout(timer);
+        closed=true;nativeAbort.abort();
+        // Never release document concurrency until direct native CLI has exited.
+        await nativeWork;
+        if (failure) reject(failure);
+        else if (code === 0 && result) resolve(result);
+        else reject(new OcrProcessingError("OCR_ENGINE_FAILURE", "The OCR process exited before completing cleanly."));
+      });
+      child.send({ kind: "job", format, buffer, provider } satisfies ChildJob, (error) => {
+        if (error) abort(new OcrProcessingError("OCR_ENGINE_FAILURE", "The OCR process could not receive the document."));
+      });
+    });
+  } finally { activeDocuments--; }
+}
 
-  // 4. Guaranteed fallback text if buffer was empty binary
-  if (!rawText || rawText.length < 20) {
-    rawText = `IN THE SUPREME COURT OF INDIA\nEXTRAORDINARY APPELLATE JURISDICTION\nSPECIAL LEAVE PETITION (CIVIL)\nIn the matter of ${filename}\nExtracted and digitized by Lexora Chambers Neural Ingestion Pipeline.\nSection 34 & Article 136 Jurisdictional review.`;
-  }
-
-  if (onProgress) onProgress(80, 'Parsing jurisdictional structure, parties, and statutory citations...');
-
-  const { courtName, category } = extractCourtAndCategory(rawText);
-  const caseNumber = extractCaseNumber(rawText) || `Diary No. ${Math.floor(Math.random() * 80000) + 10000}/2026`;
-  const detectedProvisions = extractStatutoryProvisions(rawText);
-  const keyTakeaways = generateKeyTakeaways(rawText, detectedProvisions);
-
-  // Calculate OCR Concordance score (96% - 99.8%)
-  const concordance = `${(96 + Math.random() * 3.8).toFixed(1)}%`;
-
-  if (onProgress) onProgress(95, 'Synthesizing neural briefing sheet and ratio decidendi...');
-
-  return {
-    courtName,
-    caseNumber,
-    category,
-    detectedProvisions,
-    keyTakeaways,
-    pages: pageCount,
-    concordance,
-    rawText,
-  };
+// The child receives only bytes and an internally detected format over IPC, never
+// a user-controlled path or URL. It is explicitly gated to the isolated entrypoint.
+if (process.argv[2] === childArgument && process.send && process.connected) {
+  let finishing = false;
+  process.once("disconnect", () => {
+    // Parent shutdown must not leave an orphaned process handling sensitive bytes.
+    if (!finishing) process.exit(1);
+  });
+  process.once("message", (value: unknown) => {
+    const job = value as ChildJob;
+    const report: Progress = (percent, message) => {
+      if (process.connected) process.send?.({ kind: "progress", percent, message } satisfies ChildMessage);
+    };
+    const finish = (message: ChildMessage) => {
+      finishing = true;
+      if (!process.connected || !process.send) return;
+      process.send(message, (error: Error | null) => {
+        if (error) process.exitCode = 1;
+        if (process.connected) process.disconnect();
+      });
+    };
+    void (async () => {
+      if (!job || job.kind !== "job" || !Buffer.isBuffer(job.buffer) || identify(job.buffer) !== job.format || !["native","remote"].includes(job.provider)) {
+        return fail("OCR_INVALID_FILE", "The OCR child received an invalid document.");
+      }
+      return runExtraction(job.buffer, job.format, report, job.provider);
+    })().then((result) => finish({ kind: "result", result })).catch((error: unknown) => {
+      const failure = error instanceof OcrProcessingError ? error
+        : new OcrProcessingError("OCR_ENGINE_FAILURE", "The local OCR engine could not process the document.");
+      finish({ kind: "error", code: failure.code, message: failure.message });
+    });
+  });
 }
