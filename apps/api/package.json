@@ -17,7 +17,8 @@
     "worker:start": "node dist/worker.js",
     "test:ocr": "npm run build && node --test tests/ocr.synthetic.test.mjs",
     "test:ingestion": "npm run build && node --test tests/ingestion.integration.test.mjs",
-    "ocr:check": "tsx scripts/check-native-ocr.ts"
+    "ocr:check": "tsx scripts/check-native-ocr.ts",
+    "test:retrieval": "npm run build && node --test tests/retrieval.integration.test.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.7",
@@ -33,6 +34,8 @@
     "zod": "^3.23.8"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
+    "@electric-sql/pglite-socket": "0.3.4",
     "@types/node": "^22.10.2",
     "@types/pdf-parse": "^1.1.5",
     "@types/pg": "^8.11.10",
