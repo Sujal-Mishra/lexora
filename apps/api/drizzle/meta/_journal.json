@@ -29,6 +29,13 @@
       "when": 1797936775719,
       "tag": "0003_legal_drafts",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797938070921,
+      "tag": "0004_worker_invocations",
+      "breakpoints": true
     }
   ]
 }

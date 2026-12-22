@@ -224,6 +224,12 @@ export const documentJobs = pgTable("document_jobs", {
   progressCheck: check("document_job_progress_check", sql`${t.progress} BETWEEN 0 AND 100`),
 }));
 
+// Durable schedule receipts: duplicate deliveries cannot claim another job.
+export const documentJobInvocations = pgTable("document_job_invocations", {
+  invocationId: varchar("invocation_id", { length: 180 }).primaryKey(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => ({ createdAtIdx:index("document_job_invocations_created_idx").on(t.createdAt) }));
+
 export const documentExtractions = pgTable("document_extractions", {
   documentId: uuid("document_id").primaryKey(),
   tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),

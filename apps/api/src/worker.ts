@@ -11,8 +11,8 @@ import { verifyConfiguredOcrRuntime } from "./services/remoteOcr.js";
 import { storageService, detectedMime, UploadValidationError } from "./services/storageService.js";
 
 type Processor = typeof processDocumentOcr;
-export async function runOneDocumentJob(processor: Processor = processDocumentOcr, scope?: {tenantId:string;documentId?:string}) {
-  const claim=await claimDocumentJob(scope);
+export async function runOneDocumentJob(processor: Processor = processDocumentOcr, scope?: {tenantId:string;documentId?:string}, invocationId?:string) {
+  const claim=await claimDocumentJob(scope,invocationId);
   if(!claim) return false;
   const { job,document }=claim;
   let wantedProgress=1;

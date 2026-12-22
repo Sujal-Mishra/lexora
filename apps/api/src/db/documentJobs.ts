@@ -2,7 +2,7 @@
 import { and, eq, gt, isNull, sql, or, lte, asc, inArray, like, isNotNull } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { database } from "./index.js";
-import { users, tenants, documents, documentUploads, documentJobs, documentExtractions, documentSummaries } from "./schema.js";
+import { users, tenants, documents, documentUploads, documentJobs, documentJobInvocations, documentExtractions, documentSummaries } from "./schema.js";
 import { stagingPath, finalPath, acceptedType, type AcceptedType, type PromotedUpload } from "../services/storageService.js";
 import type { ExtractedLegalMetadata } from "../services/ocrService.js";
 
@@ -108,8 +108,20 @@ export async function getDocumentJob(tenantId:string, docId:string) {
   return job;
 }
 
-export async function claimDocumentJob(scope?: {tenantId:string;documentId?:string}) : Promise<ClaimedJob|null> {
+export async function claimDocumentJob(scope?: {tenantId:string;documentId?:string}, invocationId?:string) : Promise<ClaimedJob|null> {
+  if(invocationId!==undefined&&!/^[A-Za-z0-9:_-]{1,180}$/.test(invocationId))throw new Error("Invalid worker invocation");
   return database().transaction(async tx => {
+    if(invocationId!==undefined){
+      // Atomic receipt and claim. If the process crashes after claiming,
+      // a later schedule retries the job after its lease expires.
+      const [receipt]=await tx.insert(documentJobInvocations).values({invocationId})
+        .onConflictDoNothing({target:documentJobInvocations.invocationId}).returning({id:documentJobInvocations.invocationId});
+      if(!receipt)return null;
+      await tx.execute(sql`delete from ${documentJobInvocations} where ${documentJobInvocations.invocationId} in
+        (select ${documentJobInvocations.invocationId} from ${documentJobInvocations}
+         where ${documentJobInvocations.createdAt}<clock_timestamp()-interval '7 days'
+         order by ${documentJobInvocations.createdAt} limit 100 for update skip locked)`);
+    }
     const [candidate]=await tx.select().from(documentJobs).where(and(or(
       and(inArray(documentJobs.status,["queued","retry"]),lte(documentJobs.nextAttemptAt,now)),
       and(eq(documentJobs.status,"running"),lte(documentJobs.leaseUntil,now)),
