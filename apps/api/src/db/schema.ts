@@ -317,3 +317,67 @@ export const legalDraftReferences=pgTable("legal_draft_references",{
   review:check("legal_references_review_state",sql`${t.reviewState} IN ('unreviewed','reviewed')`),
 }));
 
+
+// Retrieval generation is an atomic source fence: one live generation per document.
+// Children/postings are cascaded when extraction changes or a document is deleted.
+export const retrievalIndexes = pgTable("retrieval_indexes", {
+  documentId: uuid("document_id").primaryKey(),
+  tenantId: uuid("tenant_id").notNull(),
+  generation: uuid("generation").defaultRandom().notNull(),
+  status: varchar("status", { length: 12 }).notNull().default("queued"),
+  attempts: integer("attempts").notNull().default(0),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone:true }).notNull().defaultNow(),
+  leaseToken: uuid("lease_token"),
+  leaseUntil: timestamp("lease_until", { withTimezone:true }),
+  sourceRevision: varchar("source_revision", { length: 64 }),
+  chunkerVersion: text("chunker_version"),
+  counterId: text("counter_id"),
+  modelId: text("model_id"),
+  modelRevision: text("model_revision"),
+  quantization: text("quantization"),
+  embeddingSpace: text("embedding_space"),
+  updatedAt: timestamp("updated_at", { withTimezone:true }).notNull().defaultNow(),
+}, t=>({
+  scope: unique("retrieval_index_scope_unique").on(t.tenantId,t.documentId,t.generation),
+  documentFk: foreignKey({name:"retrieval_index_document_fk",columns:[t.tenantId,t.documentId],foreignColumns:[documents.tenantId,documents.id]}).onDelete("cascade"),
+  due: index("retrieval_index_due_idx").on(t.status,t.nextAttemptAt),
+  tenant: index("retrieval_index_tenant_idx").on(t.tenantId,t.status),
+  state: check("retrieval_index_state_ck",sql`${t.status} IN ('queued','running','retry','ready','failed') AND ${t.attempts} BETWEEN 0 AND 3 AND ((${t.status} = 'running' AND ${t.leaseToken} IS NOT NULL AND ${t.leaseUntil} IS NOT NULL) OR (${t.status} <> 'running' AND ${t.leaseToken} IS NULL AND ${t.leaseUntil} IS NULL)) AND (${t.status} <> 'ready' OR (${t.sourceRevision} IS NOT NULL AND ${t.chunkerVersion} IS NOT NULL AND ${t.counterId} IS NOT NULL AND ${t.modelId} IS NOT NULL AND ${t.modelRevision} IS NOT NULL AND ${t.quantization} IS NOT NULL AND ${t.embeddingSpace} IS NOT NULL))`),
+}));
+export const retrievalParents = pgTable("retrieval_parents", {
+  id: varchar("id",{length:64}).primaryKey(),
+  tenantId: uuid("tenant_id").notNull(), documentId: uuid("document_id").notNull(), generation: uuid("generation").notNull(),
+  ordinal: integer("ordinal").notNull(),
+  spans: jsonb("spans").notNull(), headings: jsonb("headings").notNull(),
+},t=>({
+  scope: unique("retrieval_parent_scope_unique").on(t.tenantId,t.documentId,t.generation,t.id),
+  generationFk: foreignKey({name:"retrieval_parent_generation_fk",columns:[t.tenantId,t.documentId,t.generation],foreignColumns:[retrievalIndexes.tenantId,retrievalIndexes.documentId,retrievalIndexes.generation]}).onDelete("cascade"),
+}));
+export const retrievalChildren = pgTable("retrieval_children", {
+  id: varchar("id",{length:64}).primaryKey(),
+  tenantId: uuid("tenant_id").notNull(), documentId: uuid("document_id").notNull(), generation: uuid("generation").notNull(),
+  parentId: varchar("parent_id",{length:64}).notNull(),
+  ordinal: integer("ordinal").notNull(), text: text("text").notNull(),
+  spans: jsonb("spans").notNull(), headings: jsonb("headings").notNull(),
+  tokenCount: integer("token_count").notNull(), termCount: integer("term_count").notNull(),
+  citationKeys: text("citation_keys").array().notNull(),
+  embedding: vector("embedding",384).notNull(),
+},t=>({
+  scope: unique("retrieval_child_scope_unique").on(t.tenantId,t.documentId,t.generation,t.id),
+  parentFk: foreignKey({name:"retrieval_child_parent_fk",columns:[t.tenantId,t.documentId,t.generation,t.parentId],foreignColumns:[retrievalParents.tenantId,retrievalParents.documentId,retrievalParents.generation,retrievalParents.id]}).onDelete("cascade"),
+  byParent: index("retrieval_child_parent_idx").on(t.tenantId,t.documentId,t.generation,t.parentId),
+  byCitation: index("retrieval_child_citation_idx").using("gin",t.citationKeys),
+  positive: check("retrieval_child_counts_ck",sql`${t.tokenCount} > 0 AND ${t.termCount} >= 0`),
+  norm: check("retrieval_child_norm_ck",sql`abs(vector_norm(${t.embedding})-1.0)<=0.005`),
+}));
+export const retrievalTerms = pgTable("retrieval_terms", {
+  tenantId: uuid("tenant_id").notNull(), documentId: uuid("document_id").notNull(), generation: uuid("generation").notNull(),
+  childId: varchar("child_id",{length:64}).notNull(),
+  term: text("term").notNull(),
+  tf: integer("tf").notNull(),
+},t=>({
+  uniqueTerm: unique("retrieval_term_unique").on(t.tenantId,t.documentId,t.generation,t.childId,t.term),
+  childFk: foreignKey({name:"retrieval_term_child_fk",columns:[t.tenantId,t.documentId,t.generation,t.childId],foreignColumns:[retrievalChildren.tenantId,retrievalChildren.documentId,retrievalChildren.generation,retrievalChildren.id]}).onDelete("cascade"),
+  termIdx: index("retrieval_term_lookup_idx").on(t.tenantId,t.term),
+  positive: check("retrieval_term_tf_ck",sql`${t.tf} > 0`),
+}));
