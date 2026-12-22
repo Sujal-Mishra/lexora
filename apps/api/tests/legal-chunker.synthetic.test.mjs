@@ -189,3 +189,17 @@ test("word boundaries adjoining combining marks and non-monotone counters are sa
     { page: 1, start: 0, end: 5 }, { page: 1, start: 6, end: 10 },
   ]), /source span/);
 });
+
+test("drops optional context when an indivisible source grapheme fits without it", () => {
+  const sign = "👩🏽‍⚖️";
+  const pages = [{ page: 1, text: "Order\n(a)  \n" + sign }];
+  const counter = { id: "synthetic-heavy-grapheme", count(text) {
+    return [...segmenter.segment(text)].reduce((sum, { segment }) => sum + (segment === sign ? 30 : 1), 2);
+  }};
+  const result = chunkLegalDocument(pages, {...tokenOptions, tokenCounter: counter, maxTokens: 32, targetTokens: 24});
+  verify(pages, result, counter);
+  const child = result.children.find((c) => c.text === sign);
+  assert.ok(child);
+  assert.equal(child.embeddingText, sign);
+  assert.equal(child.tokenCount, 32);
+});

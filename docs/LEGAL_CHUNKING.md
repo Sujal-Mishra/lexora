@@ -53,7 +53,7 @@ npm --prefix apps/api run build
 node --test apps/api/tests/legal-chunker.synthetic.test.mjs
 ```
 
-Ten synthetic tests cover bilingual structure, multi-page offsets, repeated
+Eleven synthetic tests cover bilingual structure, multi-page offsets, repeated
 source, deterministic IDs, CRLF, OCR artifacts, grapheme boundaries,
 malformed input, supplied-counter ceilings, non-monotone counting and a
 250,000-character stress case. A test-only exact grapheme counter with framing

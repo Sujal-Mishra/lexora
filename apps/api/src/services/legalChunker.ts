@@ -371,8 +371,13 @@ export function chunkLegalDocument(pages: readonly ChunkPage[], options: ChunkOp
         // of the budget. The parent still carries omitted long headings.
         const candidate = section.headings.filter((h) => !source.text.slice(at, at + h.text.length).startsWith(h.text))
           .map((h) => h.text).join("\n");
-        const headingPrefix = candidate && checkedCount(counter, candidate + "\n\n") <= Math.floor(maxTokens / 4)
+        let headingPrefix = candidate && checkedCount(counter, candidate + "\n\n") <= Math.floor(maxTokens / 4)
           ? candidate + "\n\n" : "";
+        // Repeated heading context is optional. Do not reject a source
+        // grapheme that fits by itself simply because a heading was attached.
+        if (headingPrefix && checkedCount(counter, headingPrefix +
+            extract({ start: at, end: nextGraphemeEnd(at) }).text) > maxTokens)
+          headingPrefix = "";
         const compose = (start: number, finish: number) => headingPrefix + extract({ start, end: finish }).text;
         const count = (start: number, finish: number) => checkedCount(counter, compose(start, finish));
         const finish = findEnd(at, end, boundaries, count, targetTokens, maxTokens, boundaryAtOrBefore, nextGraphemeEnd);
