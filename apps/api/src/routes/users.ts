@@ -2,55 +2,43 @@ import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { createUserSchema, updateUserSchema } from "../validators/schemas.js";
 import { createUser, getUserById, listUsersForTenant, updateUser } from "../db/queries.js";
-import type { AuthVariables } from "../middlewares/auth.js";
+import { requireAdmin, type AuthVariables } from "../middlewares/auth.js";
+import { hashPassword } from "../services/authService.js";
 
 export const usersRouter = new Hono<{ Variables: AuthVariables }>();
 
-// List all advocates / staff for current chambers tenant
-usersRouter.get("/", async (c) => {
-  const tenantId = c.get("tenantId");
-  const users = await listUsersForTenant(tenantId);
-  return c.json({ success: true, data: users, error: null });
+usersRouter.get("/", requireAdmin, async (c) => {
+  return c.json({ success: true, data: await listUsersForTenant(c.get("tenantId")), error: null });
 });
 
-// Get user profile by ID
 usersRouter.get("/:id", async (c) => {
-  const id = c.req.param("id");
-  const user = await getUserById(id);
-  if (!user) {
-    return c.json({ success: false, data: null, error: { message: "Counsel profile not found" } }, 404);
+  if (c.get("userRole") !== "admin" && c.req.param("id") !== c.get("userId")) {
+    return c.json({ error: "Counsel profile not found" }, 404);
   }
-  return c.json({ success: true, data: user, error: null });
+  const user = await getUserById(c.get("tenantId"), c.req.param("id"));
+  return user ? c.json({ success: true, data: user, error: null }) : c.json({ error: "Counsel profile not found" }, 404);
 });
 
-// Create / invite new counsel or staff to chambers
-usersRouter.post("/", zValidator("json", createUserSchema), async (c) => {
-  const tenantId = c.get("tenantId");
-  const input = c.req.valid("json");
+usersRouter.post("/", requireAdmin, zValidator("json", createUserSchema), async (c) => {
+  const { password, ...input } = c.req.valid("json");
+  try {
+    const user = await createUser({ ...input, tenantId: c.get("tenantId"), passwordHash: await hashPassword(password) });
+    return c.json({ success: true, data: user, error: null }, 201);
+  } catch (error) {
+    const code = (error as { code?: string; cause?: { code?: string } }).cause?.code || (error as { code?: string }).code;
+    if (code === "23505") return c.json({ error: "Email is already registered" }, 409);
+    throw error;
+  }
+});
 
-  const user = await createUser({
-    tenantId,
-    email: input.email,
-    fullName: input.fullName,
-    role: input.role,
-    barCouncilId: input.barCouncilId,
-    designation: input.designation,
+usersRouter.patch("/:id", requireAdmin, zValidator("json", updateUserSchema), async (c) => {
+  const id = c.req.param("id");
+  const { password, ...input } = c.req.valid("json");
+  if (id === c.get("userId") && input.role && input.role !== "admin") {
+    return c.json({ error: "You cannot remove your own administrator role" }, 400);
+  }
+  const user = await updateUser(c.get("tenantId"), id, {
+    ...input, ...(password ? { passwordHash: await hashPassword(password) } : {}),
   });
-
-  return c.json({ success: true, data: user, error: null }, 201);
+  return user ? c.json({ success: true, data: user, error: null }) : c.json({ error: "Counsel profile not found" }, 404);
 });
-
-// Update counsel profile or role
-usersRouter.patch("/:id", zValidator("json", updateUserSchema), async (c) => {
-  const id = c.req.param("id");
-  const input = c.req.valid("json");
-
-  const updated = await updateUser(id, input);
-  if (!updated) {
-    return c.json({ success: false, data: null, error: { message: "Counsel profile not found" } }, 404);
-  }
-
-  return c.json({ success: true, data: updated, error: null });
-});
-
-export default usersRouter;

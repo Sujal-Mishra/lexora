@@ -6,6 +6,6 @@ export default defineConfig({
   out: "./drizzle",
   dialect: "postgresql",
   dbCredentials: {
-    url: process.env.DATABASE_URL || "postgresql://postgres:postgres@localhost:5432/lexora",
+    url: process.env.DATABASE_MIGRATION_URL || process.env.DATABASE_URL || "postgresql://postgres:postgres@localhost:5432/lexora",
   },
 });

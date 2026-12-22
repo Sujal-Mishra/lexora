@@ -7,6 +7,8 @@ import {
   timestamp,
   index,
   customType,
+  unique,
+  foreignKey,
 } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
 
@@ -72,6 +74,7 @@ export const users = pgTable(
       .notNull()
       .references(() => tenants.id, { onDelete: "cascade" }),
     email: varchar("email", { length: 255 }).notNull().unique(),
+    passwordHash: text("password_hash"),
     fullName: varchar("full_name", { length: 255 }).notNull(),
     role: userRoleEnum("role").notNull().default("advocate"),
     barCouncilId: varchar("bar_council_id", { length: 100 }),
@@ -81,8 +84,19 @@ export const users = pgTable(
   },
   (table) => ({
     tenantIdx: index("users_tenant_id_idx").on(table.tenantId),
+    tenantUserUnique: unique("users_tenant_user_unique").on(table.tenantId, table.id),
   })
 );
+
+export const sessions = pgTable("sessions", {
+  tokenHash: varchar("token_hash", { length: 64 }).primaryKey(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  userIdx: index("sessions_user_id_idx").on(table.userId),
+  expiryIdx: index("sessions_expires_at_idx").on(table.expiresAt),
+}));
 
 // ─────────────────────────────────────────────────────────
 // DOCUMENTS (uploaded legal files with milestone status)
@@ -94,9 +108,7 @@ export const documents = pgTable(
     tenantId: uuid("tenant_id")
       .notNull()
       .references(() => tenants.id, { onDelete: "cascade" }),
-    uploadedBy: uuid("uploaded_by")
-      .notNull()
-      .references(() => users.id, { onDelete: "set null" }),
+    uploadedBy: uuid("uploaded_by").notNull(),
 
     title: varchar("title", { length: 500 }).notNull(),
     filename: varchar("filename", { length: 500 }).notNull(),
@@ -105,18 +117,20 @@ export const documents = pgTable(
 
     // Cloudflare R2 / S3 storage key
     storageKey: text("storage_key").notNull(),
+    mimeType: varchar("mime_type", { length: 100 }),
 
     // OCR output layer
     ocrText: text("ocr_text"),
+    detectedActs: text("detected_acts").array(),
 
     // AI embedding for semantic similarity search
     embedding: vector("embedding", 1024),
 
     courtName: varchar("court_name", { length: 255 }).default("Supreme Court of India"),
     caseNumber: varchar("case_number", { length: 100 }),
-    fileSize: varchar("file_size", { length: 50 }).default("4.2 MB"),
-    pages: varchar("pages", { length: 20 }).default("45"),
-    concordance: varchar("concordance", { length: 20 }).default("98.5%"),
+    fileSize: varchar("file_size", { length: 50 }),
+    pages: varchar("pages", { length: 20 }),
+    concordance: varchar("concordance", { length: 20 }),
 
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
@@ -127,6 +141,11 @@ export const documents = pgTable(
     tenantIdx: index("documents_tenant_id_idx").on(table.tenantId),
     statusIdx: index("documents_status_idx").on(table.status),
     updatedAtIdx: index("documents_updated_at_idx").on(table.updatedAt),
+    tenantUploader: foreignKey({
+      name: "documents_tenant_uploader_fk",
+      columns: [table.tenantId, table.uploadedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
   })
 );
 

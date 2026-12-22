@@ -57,6 +57,10 @@ class ProgressTracker {
     return progress;
   }
 
+  public findProgress(documentId: string): IngestionProgress | undefined {
+    return this.progressMap.get(documentId);
+  }
+
   /**
    * Get current progress status
    */

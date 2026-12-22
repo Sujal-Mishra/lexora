@@ -1,517 +1,216 @@
-import { and, desc, eq, gt, isNull } from "drizzle-orm";
-import { db } from "./index.js";
-import { documents, documentSummaries, tenants, users } from "./schema.js";
-import { MOCK_DOCUMENTS, MOCK_SUMMARIES } from "../data/mockData.js";
+import { and, desc, eq, gt, isNull, lt, getTableColumns } from "drizzle-orm";
+import { z } from "zod";
+import { HTTPException } from "hono/http-exception";
+import { database } from "./index.js";
+import { documents, documentSummaries, tenants, users, sessions } from "./schema.js";
 
-// ═══════════════════════════════════════════════════════════
-// RESILIENT LOCAL FALLBACK STORE (Active when Neon is offline)
-// ═══════════════════════════════════════════════════════════
-const fallbackTenants: any[] = [
-  {
-    id: "tenant-supreme-chambers",
-    name: "Chambers of Supreme Court Practice",
-    jurisdiction: "Supreme Court of India • Civil & Constitutional Appellate",
-    address: "Chambers of Supreme Court of India, Bhagwan Das Road, New Delhi",
-    createdAt: new Date("2026-01-01"),
-    updatedAt: new Date(),
-  },
-];
+type UserRole = typeof users.$inferSelect.role;
+type DocumentStatus = typeof documents.$inferSelect.status;
+const uuid = z.string().uuid();
+const { passwordHash: _passwordHash, ...publicUserColumns } = getTableColumns(users);
 
-const fallbackUsers: any[] = [
-  {
-    id: "counsel-01",
-    tenantId: "tenant-supreme-chambers",
-    email: "nariman.senior@chambers.in",
-    fullName: "Adv. V. Nariman",
-    role: "admin",
-    designation: "Designated Senior Counsel",
-    barCouncilId: "SC/1994/DEL",
-    createdAt: new Date("2026-01-01"),
-    updatedAt: new Date(),
-  },
-  {
-    id: "counsel-02",
-    tenantId: "tenant-supreme-chambers",
-    email: "priya.advocate@chambers.in",
-    fullName: "Adv. Priya Ramaswamy",
-    role: "advocate",
-    designation: "Appellate Advocate",
-    barCouncilId: "D/1420/2012",
-    createdAt: new Date("2026-02-15"),
-    updatedAt: new Date(),
-  },
-  {
-    id: "staff-01",
-    tenantId: "tenant-supreme-chambers",
-    email: "clerk.registry@chambers.in",
-    fullName: "Mr. R. K. Sharma",
-    role: "staff",
-    designation: "Senior Bench Clerk",
-    barCouncilId: "REG/2018/SC",
-    createdAt: new Date("2026-03-01"),
-    updatedAt: new Date(),
-  },
-];
+export function publicUser(user: typeof users.$inferSelect) {
+  const { passwordHash: _hash, ...profile } = user;
+  return profile;
+}
 
-const fallbackDocuments: any[] = MOCK_DOCUMENTS.map((d) => ({
-  id: d.id,
-  tenantId: "tenant-supreme-chambers",
-  uploadedBy: "counsel-01",
-  title: d.title || d.filename,
-  filename: d.filename,
-  category: "pleading",
-  status: d.status === "Processed" ? "ready" : "processing",
-  storageKey: `r2://lexora-chambers/${d.filename}`,
-  ocrText: d.snippet || "Supreme Court of India Record. Digitized and OCR-indexed folio.",
-  courtName: d.courtName,
-  caseNumber: d.id === "doc-1" ? "SLP (C) No. 41920/2024" : "Arb. Pet. No. 892/2023",
-  fileSize: d.fileSize || "4.2 MB",
-  pages: String(d.pages || 45),
-  concordance: d.concordance || "98.5%",
-  createdAt: new Date(),
-  updatedAt: new Date(),
-  deletedAt: null,
-}));
-
-const fallbackSummaries: Record<string, any> = { ...MOCK_SUMMARIES };
-
-// ═══════════════════════════════════════════════════════════
-// TENANTS (Organizations / Chambers)
-// ═══════════════════════════════════════════════════════════
-export async function createTenant(input: {
-  name: string;
-  jurisdiction?: string;
-  address?: string;
+export async function registerChambers(input: {
+  chamberName: string; email: string; fullName: string; barRoll?: string; passwordHash: string;
 }) {
-  if (db) {
-    try {
-      const [tenant] = await db.insert(tenants).values(input).returning();
-      return tenant;
-    } catch (err: any) {
-      console.warn("Neon createTenant fallback:", err.message);
-    }
-  }
-
-  const newTenant = {
-    id: `tenant-${Date.now()}`,
-    name: input.name,
-    jurisdiction: input.jurisdiction || "Supreme Court of India",
-    address: input.address || "New Delhi Chambers",
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  };
-  fallbackTenants.push(newTenant);
-  return newTenant;
+  return database().transaction(async (tx) => {
+    const [tenant] = await tx.insert(tenants).values({ name: input.chamberName }).returning();
+    const [user] = await tx.insert(users).values({
+      tenantId: tenant.id, email: input.email, fullName: input.fullName,
+      barCouncilId: input.barRoll, passwordHash: input.passwordHash,
+      role: "admin", designation: "Managing Counsel",
+    }).returning();
+    return { user, tenant };
+  });
 }
 
 export async function getTenantById(id: string) {
-  if (db) {
-    try {
-      return await db.query.tenants.findFirst({
-        where: eq(tenants.id, id),
-        with: { users: true },
-      });
-    } catch (err: any) {
-      console.warn("Neon getTenantById fallback:", err.message);
-    }
-  }
-
-  const t = fallbackTenants.find((item) => item.id === id);
-  if (!t) return null;
-  return {
-    ...t,
-    users: fallbackUsers.filter((u) => u.tenantId === id),
-  };
+  if (!uuid.safeParse(id).success) return undefined;
+  return database().query.tenants.findFirst({ where: eq(tenants.id, id) });
 }
 
-export async function listTenants() {
-  if (db) {
-    try {
-      return await db.query.tenants.findMany({
-        orderBy: desc(tenants.createdAt),
-      });
-    } catch (err: any) {
-      console.warn("Neon listTenants fallback:", err.message);
-    }
-  }
-  return fallbackTenants;
+export async function updateTenant(id: string, input: { name?: string; jurisdiction?: string; address?: string }) {
+  const [updated] = await database().update(tenants).set({ ...input, updatedAt: new Date() })
+    .where(eq(tenants.id, id)).returning();
+  return updated;
 }
 
-export async function updateTenant(
-  id: string,
-  input: { name?: string; jurisdiction?: string; address?: string }
-) {
-  if (db) {
-    try {
-      const [updated] = await db
-        .update(tenants)
-        .set({ ...input, updatedAt: new Date() })
-        .where(eq(tenants.id, id))
-        .returning();
-      return updated;
-    } catch (err: any) {
-      console.warn("Neon updateTenant fallback:", err.message);
-    }
-  }
-
-  const idx = fallbackTenants.findIndex((t) => t.id === id);
-  if (idx === -1) return null;
-  fallbackTenants[idx] = { ...fallbackTenants[idx], ...input, updatedAt: new Date() };
-  return fallbackTenants[idx];
-}
-
-// ═══════════════════════════════════════════════════════════
-// USERS (Advocates & Staff)
-// ═══════════════════════════════════════════════════════════
 export async function createUser(input: {
-  tenantId: string;
-  email: string;
-  fullName: string;
-  role?: "admin" | "advocate" | "staff";
-  barCouncilId?: string;
-  designation?: string;
+  tenantId: string; email: string; fullName: string; role?: UserRole;
+  barCouncilId?: string; designation?: string; passwordHash: string;
 }) {
-  if (db) {
-    try {
-      const [user] = await db.insert(users).values(input).returning();
-      return user;
-    } catch (err: any) {
-      console.warn("Neon createUser fallback:", err.message);
-    }
-  }
-
-  const newUser = {
-    id: `user-${Date.now()}`,
-    tenantId: input.tenantId,
-    email: input.email,
-    fullName: input.fullName,
-    role: input.role || "advocate",
-    barCouncilId: input.barCouncilId || "BCI/2026",
-    designation: input.designation || "Counsel",
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  };
-  fallbackUsers.push(newUser);
-  return newUser;
-}
-
-export async function getUserById(id: string) {
-  if (db) {
-    try {
-      return await db.query.users.findFirst({
-        where: eq(users.id, id),
-        with: { tenant: true },
-      });
-    } catch (err: any) {
-      console.warn("Neon getUserById fallback:", err.message);
-    }
-  }
-  const u = fallbackUsers.find((user) => user.id === id);
-  if (!u) return null;
-  const t = fallbackTenants.find((tenant) => tenant.id === u.tenantId);
-  return { ...u, tenant: t };
+  const [user] = await database().insert(users).values(input).returning(publicUserColumns);
+  return user;
 }
 
 export async function getUserByEmail(email: string) {
-  if (db) {
-    try {
-      return await db.query.users.findFirst({
-        where: eq(users.email, email),
-        with: { tenant: true },
-      });
-    } catch (err: any) {
-      console.warn("Neon getUserByEmail fallback:", err.message);
-    }
-  }
-  const u = fallbackUsers.find((user) => user.email.toLowerCase() === email.toLowerCase());
-  if (!u) return null;
-  const t = fallbackTenants.find((tenant) => tenant.id === u.tenantId);
-  return { ...u, tenant: t };
+  return database().query.users.findFirst({ where: eq(users.email, email), with: { tenant: true } });
+}
+
+export async function getUserById(tenantId: string, userId: string) {
+  if (!uuid.safeParse(userId).success) return undefined;
+  const [profile] = await database().select(publicUserColumns).from(users)
+    .where(and(eq(users.tenantId, tenantId), eq(users.id, userId)));
+  return profile;
 }
 
 export async function listUsersForTenant(tenantId: string) {
-  if (db) {
-    try {
-      return await db.query.users.findMany({
-        where: eq(users.tenantId, tenantId),
-        orderBy: desc(users.createdAt),
-      });
-    } catch (err: any) {
-      console.warn("Neon listUsersForTenant fallback:", err.message);
-    }
-  }
-  return fallbackUsers.filter((u) => u.tenantId === tenantId);
+  return database().select(publicUserColumns).from(users)
+    .where(eq(users.tenantId, tenantId)).orderBy(desc(users.createdAt));
 }
 
-export async function updateUser(
-  id: string,
-  input: { fullName?: string; role?: "admin" | "advocate" | "staff"; barCouncilId?: string; designation?: string }
-) {
-  if (db) {
-    try {
-      const [updated] = await db
-        .update(users)
-        .set({ ...input, updatedAt: new Date() })
-        .where(eq(users.id, id))
-        .returning();
-      return updated;
-    } catch (err: any) {
-      console.warn("Neon updateUser fallback:", err.message);
-    }
-  }
-  const idx = fallbackUsers.findIndex((u) => u.id === id);
-  if (idx === -1) return null;
-  fallbackUsers[idx] = { ...fallbackUsers[idx], ...input, updatedAt: new Date() };
-  return fallbackUsers[idx];
-}
-
-// ═══════════════════════════════════════════════════════════
-// DOCUMENTS & MILESTONES
-// ═══════════════════════════════════════════════════════════
-export async function createDocument(input: {
-  tenantId: string;
-  uploadedBy: string;
-  title: string;
-  filename?: string;
-  storageKey?: string;
-  category?: "fir" | "court_order" | "pleading" | "contract" | "other";
-  courtName?: string;
-  caseNumber?: string;
-  fileSize?: string;
-  pages?: string;
+export async function updateUser(tenantId: string, id: string, input: {
+  fullName?: string; role?: UserRole; barCouncilId?: string; designation?: string; passwordHash?: string;
 }) {
-  const filename = input.filename || input.title;
-  const storageKey = input.storageKey || `r2://lexora-chambers/${Date.now()}-${filename}`;
-
-  if (db) {
-    try {
-      const [doc] = await db
-        .insert(documents)
-        .values({
-          ...input,
-          filename,
-          storageKey,
-          status: "uploaded",
-        })
-        .returning();
-      return doc;
-    } catch (err: any) {
-      console.warn("Neon createDocument fallback:", err.message);
+  if (!uuid.safeParse(id).success) return undefined;
+  return database().transaction(async (tx) => {
+    // Serialize administrator role changes inside a chambers so simultaneous updates
+    // cannot remove its last administrator.
+    if (input.role && input.role !== "admin") {
+      await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for("update");
+      const administrators = await tx.select({ id: users.id }).from(users)
+        .where(and(eq(users.tenantId, tenantId), eq(users.role, "admin")));
+      if (administrators.length === 1 && administrators[0].id === id) {
+        throw new HTTPException(409, { message: "Chambers requires an administrator" });
+      }
     }
-  }
+    const [updated] = await tx.update(users).set({ ...input, updatedAt: new Date() })
+      .where(and(eq(users.tenantId, tenantId), eq(users.id, id))).returning(publicUserColumns);
+    if (updated && input.passwordHash) {
+      await tx.delete(sessions).where(eq(sessions.userId, id));
+    }
+    return updated;
+  });
+}
 
-  const newDoc = {
-    id: `doc-${Date.now()}`,
-    tenantId: input.tenantId,
-    uploadedBy: input.uploadedBy,
-    title: input.title,
-    filename,
-    category: input.category || "pleading",
+export async function createSession(userId: string, expectedPasswordHash: string, tokenHash: string, expiresAt: Date) {
+  return database().transaction(async (tx) => {
+    // A credential change and a concurrent login must serialize on the same user.
+    // Never issue a fresh session based on a password that has just been revoked.
+    const [user] = await tx.select({ passwordHash: users.passwordHash }).from(users)
+      .where(eq(users.id, userId)).for("update");
+    if (!user || user.passwordHash !== expectedPasswordHash) return false;
+    await tx.delete(sessions).where(and(eq(sessions.userId, userId), lt(sessions.expiresAt, new Date())));
+    await tx.insert(sessions).values({ userId, tokenHash, expiresAt });
+    return true;
+  });
+}
+
+export async function findSession(tokenHash: string) {
+  const [session] = await database().select({
+    user: publicUserColumns, tenant: getTableColumns(tenants), expiresAt: sessions.expiresAt,
+  }).from(sessions).innerJoin(users, eq(users.id, sessions.userId))
+    .innerJoin(tenants, eq(tenants.id, users.tenantId))
+    .where(and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, new Date())));
+  return session;
+}
+
+export async function deleteSession(tokenHash: string) {
+  await database().delete(sessions).where(eq(sessions.tokenHash, tokenHash));
+}
+
+export async function changePassword(userId: string, previousHash: string, newHash: string) {
+  return database().transaction(async (tx) => {
+    const [updated] = await tx.update(users).set({ passwordHash: newHash, updatedAt: new Date() })
+      .where(and(eq(users.id, userId), eq(users.passwordHash, previousHash))).returning({ id: users.id });
+    if (!updated) return false;
+    await tx.delete(sessions).where(eq(sessions.userId, userId));
+    return true;
+  });
+}
+
+type NewDocument = Pick<typeof documents.$inferInsert, "tenantId" | "uploadedBy" | "title" | "category" | "courtName" | "caseNumber" | "fileSize" | "pages" | "mimeType"> & {
+  filename?: string; storageKey?: string;
+};
+
+export async function createDocument(input: NewDocument) {
+  const [doc] = await database().insert(documents).values({
+    ...input, filename: input.filename || input.title, storageKey: input.storageKey || "",
     status: "uploaded",
-    storageKey,
-    ocrText: null,
-    courtName: input.courtName || "Supreme Court of India",
-    caseNumber: input.caseNumber || `Diary No. ${Math.floor(Math.random() * 90000) + 10000}/2026`,
-    fileSize: input.fileSize || "4.2 MB",
-    pages: input.pages || "38",
-    concordance: "Pending",
-    createdAt: new Date(),
-    updatedAt: new Date(),
-    deletedAt: null,
-  };
-  fallbackDocuments.unshift(newDoc);
-  return newDoc;
+  }).returning();
+  return doc;
 }
 
 export async function listDocumentsForTenant(tenantId: string) {
-  if (db) {
-    try {
-      return await db.query.documents.findMany({
-        where: and(eq(documents.tenantId, tenantId), isNull(documents.deletedAt)),
-        orderBy: desc(documents.createdAt),
-        with: { summary: true, uploader: true },
-      });
-    } catch (err: any) {
-      console.warn("Neon listDocumentsForTenant fallback:", err.message);
-    }
-  }
-
-  return fallbackDocuments.filter(
-    (d) => (!d.tenantId || d.tenantId === tenantId) && !d.deletedAt
-  );
+  return database().query.documents.findMany({
+    where: and(eq(documents.tenantId, tenantId), isNull(documents.deletedAt)),
+    orderBy: desc(documents.createdAt),
+    columns: { embedding: false, storageKey: false },
+  });
 }
 
 export async function getDocumentById(tenantId: string, documentId: string) {
-  if (db) {
-    try {
-      return await db.query.documents.findFirst({
-        where: and(
-          eq(documents.id, documentId),
-          eq(documents.tenantId, tenantId),
-          isNull(documents.deletedAt)
-        ),
-        with: { summary: true },
-      });
-    } catch (err: any) {
-      console.warn("Neon getDocumentById fallback:", err.message);
-    }
-  }
-
-  return fallbackDocuments.find(
-    (d) => (d.id === documentId || d.filename === documentId) && !d.deletedAt
-  );
+  if (!uuid.safeParse(documentId).success) return undefined;
+  return database().query.documents.findFirst({
+    where: and(eq(documents.id, documentId), eq(documents.tenantId, tenantId), isNull(documents.deletedAt)),
+    columns: { embedding: false },
+  });
 }
 
-export async function updateDocumentStatus(
-  documentId: string,
-  status: "uploaded" | "processing" | "ready" | "failed",
-  ocrText?: string,
-  concordance?: string,
-  extra?: { courtName?: string; caseNumber?: string; pages?: string; detectedActs?: string[]; ocrConfidence?: number }
-) {
-  if (db) {
-    try {
-      const updateData: any = { status, updatedAt: new Date() };
-      if (ocrText !== undefined) updateData.ocrText = ocrText;
-      if (concordance !== undefined) updateData.concordance = concordance;
-      if (extra?.courtName) updateData.courtName = extra.courtName;
-      if (extra?.caseNumber) updateData.caseNumber = extra.caseNumber;
-      if (extra?.pages) updateData.pages = extra.pages;
+type DocumentMetadata = Pick<typeof documents.$inferInsert, "courtName" | "caseNumber" | "pages" | "detectedActs" | "category">;
 
-      const [updated] = await db
-        .update(documents)
-        .set(updateData)
-        .where(eq(documents.id, documentId))
-        .returning();
-      if (updated) {
-        return {
-          ...updated,
-          detectedActs: extra?.detectedActs,
-          ocrConfidence: extra?.ocrConfidence,
-        };
-      }
-    } catch (err: any) {
-      console.warn("Neon updateDocumentStatus fallback:", err.message);
-    }
-  }
-
-  const doc = fallbackDocuments.find((d) => d.id === documentId);
-  if (!doc) return null;
-  doc.status = status;
-  doc.updatedAt = new Date();
-  if (ocrText !== undefined) doc.ocrText = ocrText;
-  if (concordance !== undefined) doc.concordance = concordance;
-  if (extra?.courtName) doc.courtName = extra.courtName;
-  if (extra?.caseNumber) doc.caseNumber = extra.caseNumber;
-  if (extra?.pages) doc.pages = extra.pages;
-  if (extra?.detectedActs) doc.detectedActs = extra.detectedActs;
-  if (extra?.ocrConfidence) doc.ocrConfidence = extra.ocrConfidence;
+export async function updateDocumentStatus(tenantId: string, documentId: string,
+  status: DocumentStatus, ocrText?: string, concordance?: string, extra?: DocumentMetadata) {
+  if (!uuid.safeParse(documentId).success) return undefined;
+  const [doc] = await database().update(documents).set({
+    ...extra, status, ocrText, concordance, updatedAt: new Date(),
+  }).where(and(eq(documents.id, documentId), eq(documents.tenantId, tenantId), isNull(documents.deletedAt))).returning();
   return doc;
 }
 
 export async function softDeleteDocument(tenantId: string, documentId: string) {
-  if (db) {
-    try {
-      const [deleted] = await db
-        .update(documents)
-        .set({ deletedAt: new Date(), updatedAt: new Date() })
-        .where(and(eq(documents.id, documentId), eq(documents.tenantId, tenantId)))
-        .returning();
-      return deleted;
-    } catch (err: any) {
-      console.warn("Neon softDeleteDocument fallback:", err.message);
-    }
-  }
-
-  const doc = fallbackDocuments.find((d) => d.id === documentId);
-  if (!doc) return null;
-  doc.deletedAt = new Date();
-  doc.updatedAt = new Date();
+  if (!uuid.safeParse(documentId).success) return undefined;
+  const [doc] = await database().update(documents).set({ deletedAt: new Date(), updatedAt: new Date() })
+    .where(and(eq(documents.id, documentId), eq(documents.tenantId, tenantId), isNull(documents.deletedAt))).returning();
   return doc;
 }
 
 export async function getDocumentsUpdatedSince(tenantId: string, since: Date) {
-  if (db) {
-    try {
-      return await db.query.documents.findMany({
-        where: and(eq(documents.tenantId, tenantId), gt(documents.updatedAt, since)),
-        orderBy: desc(documents.updatedAt),
-      });
-    } catch (err: any) {
-      console.warn("Neon getDocumentsUpdatedSince fallback:", err.message);
-    }
-  }
-
-  return fallbackDocuments.filter(
-    (d) => (!d.tenantId || d.tenantId === tenantId) && new Date(d.updatedAt) > since
-  );
+  return database().query.documents.findMany({
+    where: and(eq(documents.tenantId, tenantId), gt(documents.updatedAt, since)),
+    orderBy: desc(documents.updatedAt),
+    columns: { embedding: false, storageKey: false },
+  });
 }
 
-// ═══════════════════════════════════════════════════════════
-// SUMMARIES
-// ═══════════════════════════════════════════════════════════
-export async function saveDocumentSummary(input: {
-  documentId: string;
-  summaryText: string;
-  modelUsed: string;
-  keyTakeaways?: string[];
-  executiveSummary?: string;
-  concordance?: string;
-}) {
-  if (db) {
-    try {
-      const [summary] = await db
-        .insert(documentSummaries)
-        .values({
-          documentId: input.documentId,
-          summaryText: input.summaryText,
-          modelUsed: input.modelUsed,
-          keyTakeaways: input.keyTakeaways ? JSON.stringify(input.keyTakeaways) : null,
-          executiveSummary: input.executiveSummary || null,
-          concordance: input.concordance || "98.4%",
-        })
-        .onConflictDoUpdate({
-          target: documentSummaries.documentId,
-          set: {
-            summaryText: input.summaryText,
-            modelUsed: input.modelUsed,
-            keyTakeaways: input.keyTakeaways ? JSON.stringify(input.keyTakeaways) : null,
-            executiveSummary: input.executiveSummary || null,
-            concordance: input.concordance || "98.4%",
-            generatedAt: new Date(),
-          },
-        })
-        .returning();
-      return summary;
-    } catch (err: any) {
-      console.warn("Neon saveDocumentSummary fallback:", err.message);
-    }
-  }
+type NewSummary = {
+  documentId: string; summaryText: string; modelUsed: string; keyTakeaways?: string[];
+  executiveSummary?: string; concordance?: string;
+};
 
-  const existing = fallbackSummaries[input.documentId] || fallbackSummaries["doc-2"];
-  const updated = {
-    ...existing,
-    id: `sum-${Date.now()}`,
-    documentId: input.documentId,
-    executiveSummary: input.executiveSummary || input.summaryText,
-    keyTakeaways: input.keyTakeaways || existing.keyTakeaways,
-    concordance: input.concordance || "98.4%",
-  };
-  fallbackSummaries[input.documentId] = updated;
-  return updated;
+export async function saveDocumentSummary(tenantId: string, input: NewSummary) {
+  if (!uuid.safeParse(input.documentId).success) return undefined;
+  return database().transaction(async (tx) => {
+    const [doc] = await tx.select({ id: documents.id }).from(documents).where(and(
+      eq(documents.id, input.documentId), eq(documents.tenantId, tenantId), isNull(documents.deletedAt)
+    )).for("update");
+    if (!doc) return undefined;
+    const values = { ...input, keyTakeaways: input.keyTakeaways ? JSON.stringify(input.keyTakeaways) : null };
+    const [summary] = await tx.insert(documentSummaries).values(values).onConflictDoUpdate({
+      target: documentSummaries.documentId,
+      set: { ...values, generatedAt: new Date() },
+    }).returning();
+    return summary;
+  });
 }
 
-export async function getDocumentSummary(documentId: string) {
-  if (db) {
-    try {
-      const summary = await db.query.documentSummaries.findFirst({
-        where: eq(documentSummaries.documentId, documentId),
-      });
-      if (summary) return summary;
-    } catch (err: any) {
-      console.warn("Neon getDocumentSummary fallback:", err.message);
-    }
-  }
+export async function getDocumentSummary(tenantId: string, documentId: string) {
+  if (!uuid.safeParse(documentId).success) return undefined;
+  const [result] = await database().select({
+    summary: getTableColumns(documentSummaries), title: documents.title,
+  }).from(documentSummaries).innerJoin(documents, eq(documents.id, documentSummaries.documentId))
+    .where(and(eq(documents.id, documentId), eq(documents.tenantId, tenantId), isNull(documents.deletedAt)));
+  return result;
+}
 
-  return fallbackSummaries[documentId] || fallbackSummaries["doc-2"];
+export async function listDocumentSummaries(tenantId: string) {
+  return database().select({
+    summary: getTableColumns(documentSummaries), title: documents.title,
+  }).from(documentSummaries).innerJoin(documents, eq(documents.id, documentSummaries.documentId))
+    .where(and(eq(documents.tenantId, tenantId), isNull(documents.deletedAt)))
+    .orderBy(desc(documentSummaries.generatedAt));
 }

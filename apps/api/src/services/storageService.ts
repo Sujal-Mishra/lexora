@@ -1,72 +1,37 @@
-import fs from 'fs';
-import path from 'path';
+import fs from "node:fs/promises";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
 
-const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+const UPLOADS_DIR = path.resolve(process.env.UPLOADS_DIR || "uploads");
 
-// Ensure upload directory exists
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-}
-
-export interface StoredFileInfo {
-  storageKey: string;
-  filePath: string;
-  filename: string;
-  size: number;
-  mimeType: string;
+function filePath(tenantId: string, storageKey: string) {
+  const prefix = `local/${tenantId}/`;
+  if (!storageKey.startsWith(prefix)) return null;
+  const name = storageKey.slice(prefix.length);
+  if (!/^[a-f0-9-]{36}$/.test(name)) return null;
+  return path.join(UPLOADS_DIR, tenantId, name);
 }
 
 export const storageService = {
-  /**
-   * Save uploaded file buffer to storage
-   */
-  async saveFile(buffer: Buffer, originalFilename: string, mimeType = 'application/pdf'): Promise<StoredFileInfo> {
-    const sanitizedName = originalFilename.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const timestamp = Date.now();
-    const storedFilename = `${timestamp}-${sanitizedName}`;
-    const filePath = path.join(UPLOADS_DIR, storedFilename);
-
-    await fs.promises.writeFile(filePath, buffer);
-
-    return {
-      storageKey: `r2://lexora-chambers/${storedFilename}`,
-      filePath,
-      filename: originalFilename,
-      size: buffer.length,
-      mimeType,
-    };
+  async saveFile(tenantId: string, buffer: Buffer) {
+    const storageKey = `local/${tenantId}/${randomUUID()}`;
+    const target = filePath(tenantId, storageKey)!;
+    await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    await fs.writeFile(target, buffer, { flag: "wx", mode: 0o600 });
+    return storageKey;
   },
-
-  /**
-   * Check if file exists in storage and get readable stream or buffer
-   */
-  async getFileBuffer(storageKey: string): Promise<Buffer | null> {
-    // If storageKey is a simulated R2 key, extract the filename
-    const basename = storageKey.replace('r2://lexora-chambers/', '');
-    const candidatePath = path.join(UPLOADS_DIR, basename);
-
-    if (fs.existsSync(candidatePath)) {
-      return await fs.promises.readFile(candidatePath);
+  async getFileBuffer(tenantId: string, storageKey: string) {
+    const target = filePath(tenantId, storageKey);
+    if (!target) return null;
+    try {
+      return await fs.readFile(target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
     }
-    return null;
   },
-
-  /**
-   * Generate Presigned Upload URL specification (Cloudflare R2 / S3 simulation)
-   */
-  generatePresignedUploadUrl(filename: string, fileSize: number) {
-    const sanitized = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const storageKey = `r2://lexora-chambers/${Date.now()}-${sanitized}`;
-    const uploadUrl = `/api/documents/upload-direct?key=${encodeURIComponent(storageKey)}`;
-
-    return {
-      uploadUrl,
-      storageKey,
-      expiresIn: 3600,
-      headers: {
-        'Content-Type': 'application/pdf',
-        'x-amz-acl': 'private',
-      },
-    };
+  async removeFile(tenantId: string, storageKey: string) {
+    const target = filePath(tenantId, storageKey);
+    if (target) await fs.rm(target, { force: true });
   },
 };

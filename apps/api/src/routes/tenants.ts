@@ -1,42 +1,27 @@
 import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
-import { createTenantSchema, updateTenantSchema } from "../validators/schemas.js";
-import { createTenant, getTenantById, listTenants, updateTenant } from "../db/queries.js";
+import { updateTenantSchema } from "../validators/schemas.js";
+import { getTenantById, updateTenant } from "../db/queries.js";
+import { requireAdmin, type AuthVariables } from "../middlewares/auth.js";
 
-export const tenantsRouter = new Hono();
+export const tenantsRouter = new Hono<{ Variables: AuthVariables }>();
 
-// List all tenants (chambers)
 tenantsRouter.get("/", async (c) => {
-  const tenants = await listTenants();
-  return c.json({ success: true, data: tenants, error: null });
+  const tenant = await getTenantById(c.get("tenantId"));
+  return c.json({ success: true, data: tenant ? [tenant] : [], error: null });
 });
 
-// Get single tenant by ID
 tenantsRouter.get("/:id", async (c) => {
-  const id = c.req.param("id");
-  const tenant = await getTenantById(id);
-  if (!tenant) {
-    return c.json({ success: false, data: null, error: { message: "Chambers tenant not found" } }, 404);
-  }
-  return c.json({ success: true, data: tenant, error: null });
+  if (c.req.param("id") !== c.get("tenantId")) return c.json({ error: "Chambers not found" }, 404);
+  const tenant = await getTenantById(c.get("tenantId"));
+  return tenant ? c.json({ success: true, data: tenant, error: null }) : c.json({ error: "Chambers not found" }, 404);
 });
 
-// Create new tenant organization
-tenantsRouter.post("/", zValidator("json", createTenantSchema), async (c) => {
-  const input = c.req.valid("json");
-  const tenant = await createTenant(input);
-  return c.json({ success: true, data: tenant, error: null }, 201);
-});
+// New chambers are created through registration.
+tenantsRouter.post("/", (c) => c.json({ error: "Use chambers registration to create a new organization" }, 405));
 
-// Update tenant profile
-tenantsRouter.patch("/:id", zValidator("json", updateTenantSchema), async (c) => {
-  const id = c.req.param("id");
-  const input = c.req.valid("json");
-  const updated = await updateTenant(id, input);
-  if (!updated) {
-    return c.json({ success: false, data: null, error: { message: "Chambers tenant not found" } }, 404);
-  }
-  return c.json({ success: true, data: updated, error: null });
+tenantsRouter.patch("/:id", requireAdmin, zValidator("json", updateTenantSchema), async (c) => {
+  if (c.req.param("id") !== c.get("tenantId")) return c.json({ error: "Chambers not found" }, 404);
+  const updated = await updateTenant(c.get("tenantId"), c.req.valid("json"));
+  return updated ? c.json({ success: true, data: updated, error: null }) : c.json({ error: "Chambers not found" }, 404);
 });
-
-export default tenantsRouter;

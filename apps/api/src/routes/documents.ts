@@ -1,327 +1,184 @@
-﻿import { Hono } from "hono";
+import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
+import { bodyLimit } from "hono/body-limit";
 import { zValidator } from "@hono/zod-validator";
+import { createDocumentSchema, updateDocumentStatusSchema, saveSummarySchema } from "../validators/schemas.js";
 import {
-  createDocumentSchema,
-  updateDocumentStatusSchema,
-  saveSummarySchema,
-} from "../validators/schemas.js";
-import {
-  createDocument,
-  listDocumentsForTenant,
-  getDocumentById,
-  updateDocumentStatus,
-  softDeleteDocument,
-  getDocumentsUpdatedSince,
-  saveDocumentSummary,
+  createDocument, listDocumentsForTenant, getDocumentById, updateDocumentStatus, softDeleteDocument,
+  getDocumentsUpdatedSince, saveDocumentSummary,
 } from "../db/queries.js";
 import { processDocumentOcr } from "../services/ocrService.js";
-import { progressTracker } from "../services/progressTracker.js";
+import { progressTracker, type IngestionProgress } from "../services/progressTracker.js";
 import { storageService } from "../services/storageService.js";
-import type { AuthVariables } from "../middlewares/auth.js";
+import { requireCounsel, type AuthVariables } from "../middlewares/auth.js";
 
 export const documentRoutes = new Hono<{ Variables: AuthVariables }>();
+const MAX_FILE_SIZE = 100 * 1024 * 1024;
 
-// List all documents in chambers custody
-documentRoutes.get("/", async (c) => {
-  const tenantId = c.get("tenantId") || "tenant-supreme-chambers";
-  const docs = await listDocumentsForTenant(tenantId);
-  return c.json(docs);
-});
+function progressFor(doc: NonNullable<Awaited<ReturnType<typeof getDocumentById>>>): IngestionProgress {
+  if (doc.status === "ready" || doc.status === "failed") {
+    return {
+      documentId: doc.id, step: doc.status === "ready" ? "COMPLETED" : "FAILED",
+      progressPercent: doc.status === "ready" ? 100 : 0,
+      message: doc.status === "ready" ? "Document processing completed" : "Document processing failed",
+      updatedAt: doc.updatedAt.toISOString(),
+    };
+  }
+  const activeProgress = progressTracker.findProgress(doc.id);
+  if (activeProgress) return activeProgress;
+  // The real upload/processing state is persisted; a process restart can lose
+  // transient progress, so don't pretend that a new upload is underway.
+  return {
+    documentId: doc.id,
+    step: doc.status === "processing" ? "EXTRACTING_TEXT" : "UPLOADING",
+    progressPercent: 0,
+    message: doc.status === "processing" ? "Processing status saved; live progress is unavailable" : "Document record saved; live progress is unavailable",
+    updatedAt: doc.updatedAt.toISOString(),
+  };
+}
 
-// Offline Sync Delta: fetch records modified after given date
+function documentResponse(doc: NonNullable<Awaited<ReturnType<typeof getDocumentById>>>) {
+  const { storageKey: _key, ...record } = doc;
+  return record;
+}
+
+documentRoutes.get("/", async (c) => c.json(await listDocumentsForTenant(c.get("tenantId"))));
+
 documentRoutes.get("/sync", async (c) => {
-  const tenantId = c.get("tenantId") || "tenant-supreme-chambers";
-  const sinceQuery = c.req.query("since");
-
-  if (!sinceQuery) {
-    return c.json(
-      { success: false, data: null, error: { message: "Missing 'since' timestamp query parameter" } },
-      400
-    );
-  }
-
-  const since = new Date(sinceQuery);
-  if (isNaN(since.getTime())) {
-    return c.json(
-      { success: false, data: null, error: { message: "Invalid date format for 'since'" } },
-      400
-    );
-  }
-
-  const docs = await getDocumentsUpdatedSince(tenantId, since);
-  return c.json({ success: true, data: docs, error: null });
+  const since = new Date(c.req.query("since") || "");
+  if (Number.isNaN(since.getTime())) return c.json({ error: "Valid 'since' timestamp required" }, 400);
+  return c.json({ success: true, data: await getDocumentsUpdatedSince(c.get("tenantId"), since), error: null });
 });
 
-// Presigned Upload URL generator (Cloudflare R2 / S3 simulation)
-documentRoutes.post("/upload-url", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Record<string, any>;
-  const filename = body.filename || "Docket_Folio.pdf";
-  const fileSize = Number(body.fileSize) || 1024 * 1024;
-  const presigned = storageService.generatePresignedUploadUrl(filename, fileSize);
-  return c.json(presigned);
-});
+documentRoutes.post("/upload-url", (c) => c.json({ error: "Use the authenticated multipart upload endpoint" }, 501));
 
-// Real-Time Progress Stream via Server-Sent Events (SSE)
 documentRoutes.get("/:id/progress", async (c) => {
-  const id = c.req.param("id");
-
+  const doc = await getDocumentById(c.get("tenantId"), c.req.param("id"));
+  if (!doc) return c.json({ error: "Document not found" }, 404);
   return streamSSE(c, async (stream) => {
-    // Send immediate state
-    const initial = progressTracker.getProgress(id);
-    await stream.writeSSE({
-      data: JSON.stringify(initial),
-      event: "progress",
+    const initial = progressFor(doc);
+    await stream.writeSSE({ data: JSON.stringify(initial), event: "progress" });
+    if (initial.step === "COMPLETED" || initial.step === "FAILED") return;
+    const unsubscribe = progressTracker.subscribe(doc.id, async (progress) => {
+      try { await stream.writeSSE({ data: JSON.stringify(progress), event: "progress" }); } catch {}
     });
-
-    if (initial.step === "COMPLETED" || initial.step === "FAILED") {
-      return;
-    }
-
-    // Subscribe to real-time events
-    const unsubscribe = progressTracker.subscribe(id, async (p) => {
-      try {
-        await stream.writeSSE({
-          data: JSON.stringify(p),
-          event: "progress",
-        });
-      } catch (err) {
-        // Client disconnected
-      }
-    });
-
-    // Keep stream open until completion or client disconnect
-    while (!stream.aborted) {
-      const current = progressTracker.getProgress(id);
-      if (current.step === "COMPLETED" || current.step === "FAILED") {
-        unsubscribe();
-        break;
-      }
-      await stream.sleep(1000);
-    }
-  });
-});
-
-// Progress Status Polling Fallback
-documentRoutes.get("/:id/status", async (c) => {
-  const tenantId = c.get("tenantId") || "tenant-supreme-chambers";
-  const id = c.req.param("id");
-  const doc = await getDocumentById(tenantId, id);
-  const progress = progressTracker.getProgress(id);
-  return c.json({ progress, document: doc });
-});
-
-// Stream Document File Binary for Viewer
-documentRoutes.get("/:id/file", async (c) => {
-  const tenantId = c.get("tenantId") || "tenant-supreme-chambers";
-  const id = c.req.param("id");
-  const doc = await getDocumentById(tenantId, id);
-  if (!doc) return c.text("Document not found", 404);
-
-  const buffer = await storageService.getFileBuffer(doc.storageKey || "");
-  if (!buffer) {
-    return c.text(
-      doc.ocrText || "Document folio content digitized and indexed in Lexora chambers custody.",
-      200,
-      { "Content-Type": "text/plain; charset=utf-8" }
-    );
-  }
-
-  return c.body(new Uint8Array(buffer), 200, {
-    // headers
-      "Content-Type": "application/pdf",
-      "Content-Disposition": `inline; filename="${doc.filename || "docket.pdf"}"`,
-  
-  });
-});
-
-// Get single document by ID
-documentRoutes.get("/:id", async (c) => {
-  const tenantId = c.get("tenantId") || "tenant-supreme-chambers";
-  const id = c.req.param("id");
-
-  const doc = await getDocumentById(tenantId, id);
-  if (!doc) {
-    return c.json({ error: "Document docket not found in chambers custody" }, 404);
-  }
-
-  return c.json(doc);
-});
-
-// Standard JSON Document Creation
-documentRoutes.post("/", zValidator("json", createDocumentSchema), async (c) => {
-  const tenantId = c.get("tenantId") || "tenant-supreme-chambers";
-  const uploadedBy = c.get("userId") || "counsel-01";
-  const input = c.req.valid("json");
-
-  const doc = await createDocument({
-    tenantId,
-    uploadedBy,
-    title: input.title,
-    filename: input.filename || input.title,
-    category: input.category,
-    courtName: input.courtName,
-    caseNumber: input.caseNumber,
-    fileSize: input.fileSize,
-    pages: input.pages,
-    storageKey: input.storageKey,
-  });
-
-  return c.json(doc, 201);
-});
-
-// Multipart Form-Data Upload with Real OCR Pipeline & Progress Tracking
-documentRoutes.post("/upload", async (c) => {
-  const tenantId = c.get("tenantId") || "tenant-supreme-chambers";
-  const uploadedBy = c.get("userId") || "counsel-01";
-
-  const body = (await c.req.parseBody().catch(() => ({}))) as Record<string, any>;
-  const uploadedFile = body["document"] as any;
-  const filename =
-    (typeof uploadedFile?.name === "string" ? uploadedFile.name : null) ||
-    (typeof body["filename"] === "string" ? body["filename"] : null) ||
-    "Ingested_Pleading_Folio.pdf";
-
-  // Convert File / Blob to Buffer
-  let fileBuffer: Buffer;
-  let fileSizeMb = "4.5 MB";
-
-  if (uploadedFile && typeof uploadedFile.arrayBuffer === "function") {
-    const arrayBuffer = await uploadedFile.arrayBuffer();
-    fileBuffer = Buffer.from(arrayBuffer);
-    fileSizeMb = `${(fileBuffer.length / (1024 * 1024)).toFixed(1)} MB`;
-  } else {
-    // Synthetic fallback buffer for test runs
-    fileBuffer = Buffer.from(`IN THE SUPREME COURT OF INDIA\nEXTRAORDINARY APPELLATE JURISDICTION\nSPECIAL LEAVE PETITION (CIVIL)\n${filename}\nFiled under Article 136 of the Constitution of India.`);
-  }
-
-  // 1. Save file to persistent storage
-  const stored = await storageService.saveFile(fileBuffer, filename, uploadedFile?.type);
-
-  // 2. Create database document in 'uploaded' status
-  const doc = await createDocument({
-    tenantId,
-    uploadedBy,
-    title: filename.replace(/\.pdf$/i, "").replace(/_/g, " "),
-    filename,
-    category: "pleading",
-    courtName: "Supreme Court of India",
-    caseNumber: `Diary No. ${Math.floor(Math.random() * 80000) + 10000}/2026`,
-    fileSize: fileSizeMb,
-    pages: "38",
-    storageKey: stored.storageKey,
-  });
-
-  // 3. Initialize progress tracker
-  progressTracker.updateProgress(
-    doc.id,
-    "UPLOADING",
-    25,
-    "Document securely received into encrypted chambers sandbox..."
-  );
-
-  // 4. Trigger Real OCR Processing & Intelligence Extraction Asynchronously
-  (async () => {
+    stream.onAbort(unsubscribe);
     try {
-      progressTracker.updateProgress(
-        doc.id,
-        "EXTRACTING_TEXT",
-        45,
-        "Supreme Court OCR Engine: Extracting bilingual text layer & stamps..."
-      );
+      // Clients reconnect periodically so sessions and document access are rechecked.
+      for (let i = 0; i < 30 && !stream.aborted; i++) {
+        const current = progressTracker.getProgress(doc.id);
+        if (current.step === "COMPLETED" || current.step === "FAILED") break;
+        await stream.sleep(1000);
+      }
+    } finally {
+      unsubscribe();
+    }
+  });
+});
 
-      const metadata = await processDocumentOcr(fileBuffer, filename, (percent, msg) => {
-        const step =
-          percent >= 85
-            ? "PREPARING_SUMMARY"
-            : percent >= 70
-            ? "UNDERSTANDING_STRUCTURE"
-            : "EXTRACTING_TEXT";
-        progressTracker.updateProgress(doc.id, step, percent, msg);
+documentRoutes.get("/:id/status", async (c) => {
+  const doc = await getDocumentById(c.get("tenantId"), c.req.param("id"));
+  return doc ? c.json({ progress: progressFor(doc), document: documentResponse(doc) }) : c.json({ error: "Document not found" }, 404);
+});
+
+documentRoutes.get("/:id/file", async (c) => {
+  const tenantId = c.get("tenantId");
+  const doc = await getDocumentById(tenantId, c.req.param("id"));
+  if (!doc) return c.json({ error: "Document not found" }, 404);
+  const buffer = await storageService.getFileBuffer(tenantId, doc.storageKey);
+  if (!buffer) return c.json({ error: "Original document unavailable" }, 404);
+  const safeName = doc.filename.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const mime = doc.mimeType || "application/octet-stream";
+  return c.body(new Uint8Array(buffer), 200, {
+    "Content-Type": mime,
+    "Content-Disposition": `${mime === "application/pdf" || mime.startsWith("image/") ? "inline" : "attachment"}; filename="${safeName}"`,
+    "X-Content-Type-Options": "nosniff",
+  });
+});
+
+documentRoutes.get("/:id", async (c) => {
+  const doc = await getDocumentById(c.get("tenantId"), c.req.param("id"));
+  return doc ? c.json(documentResponse(doc)) : c.json({ error: "Document not found" }, 404);
+});
+
+documentRoutes.post("/", zValidator("json", createDocumentSchema), async (c) => {
+  const created = await createDocument({
+    ...c.req.valid("json"), tenantId: c.get("tenantId"), uploadedBy: c.get("userId"),
+  });
+  return c.json(documentResponse(created), 201);
+});
+
+function detectedMime(buffer: Buffer): string | undefined {
+  if (buffer.subarray(0, 5).toString() === "%PDF-") return "application/pdf";
+  if (buffer.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) return "image/png";
+  if (buffer.subarray(0, 3).equals(Buffer.from([255,216,255]))) return "image/jpeg";
+  if (buffer.subarray(0, 4).equals(Buffer.from([73,73,42,0])) || buffer.subarray(0, 4).equals(Buffer.from([77,77,0,42]))) return "image/tiff";
+  return undefined;
+}
+
+documentRoutes.post("/upload", bodyLimit({ maxSize: MAX_FILE_SIZE + 65536 }), async (c) => {
+  const tenantId = c.get("tenantId");
+  const uploadedBy = c.get("userId");
+  const body = await c.req.parseBody().catch(() => null);
+  const file = body?.document;
+  if (!(file instanceof File) || !file.size) return c.json({ error: "A document file is required" }, 400);
+  if (file.size > MAX_FILE_SIZE) return c.json({ error: "Document exceeds 100 MB" }, 413);
+  const filename = file.name.slice(0, 500);
+  const buffer = Buffer.from(await file.arrayBuffer());
+  const mimeType = detectedMime(buffer);
+  if (!mimeType) return c.json({ error: "Upload a PDF, PNG, JPEG or TIFF document" }, 415);
+  const storageKey = await storageService.saveFile(tenantId, buffer);
+  let doc: Awaited<ReturnType<typeof createDocument>>;
+  try {
+    doc = await createDocument({
+      tenantId, uploadedBy, filename, title: filename.replace(/\.[^.]+$/, "").replace(/_/g, " "),
+      storageKey, mimeType, fileSize: `${(buffer.length / (1024 * 1024)).toFixed(2)} MB`, pages: null,
+    });
+  } catch (error) {
+    await storageService.removeFile(tenantId, storageKey).catch(() => {});
+    throw error;
+  }
+
+  progressTracker.updateProgress(doc.id, "UPLOADING", 25, "Document received");
+  void (async () => {
+    try {
+      await updateDocumentStatus(tenantId, doc.id, "processing");
+      const metadata = await processDocumentOcr(buffer, filename, (percent, message) => {
+        const step = percent >= 85 ? "PREPARING_SUMMARY" : percent >= 70 ? "UNDERSTANDING_STRUCTURE" : "EXTRACTING_TEXT";
+        progressTracker.updateProgress(doc.id, step, percent, message);
       });
-
-      // Update document record with real OCR text, page count, and concordance
-      await updateDocumentStatus(doc.id, "ready", metadata.rawText, metadata.concordance, {
-        courtName: metadata.courtName,
-        caseNumber: metadata.caseNumber,
-        pages: String(metadata.pages),
-        detectedActs: metadata.detectedProvisions.map((p) => `${p.sectionNumber} (${p.actName})`),
-        ocrConfidence: parseFloat(metadata.concordance),
+      const summary = await saveDocumentSummary(tenantId, {
+        documentId: doc.id, summaryText: metadata.rawText.slice(0, 2000),
+        modelUsed: "Lexora-OCR-rules", keyTakeaways: metadata.keyTakeaways,
+        executiveSummary: `Extracted text from ${filename}.`, concordance: metadata.concordance,
       });
-
-      // Save synthesized AI summary with real extracted takeaways
-      await saveDocumentSummary({
-        documentId: doc.id,
-        summaryText: metadata.rawText.slice(0, 2000),
-        modelUsed: "Lexora-SupremeCourt-OCR-v2.0",
-        keyTakeaways: metadata.keyTakeaways,
-        executiveSummary: `Appellate brief synthesized for ${filename}. Forum detected: ${metadata.courtName}. Extracted ${metadata.detectedProvisions.length} statutory provisions with ${metadata.concordance} OCR concordance.`,
-        concordance: metadata.concordance,
+      if (!summary) return;
+      const updated = await updateDocumentStatus(tenantId, doc.id, "ready", metadata.rawText, metadata.concordance, {
+        courtName: metadata.courtName, caseNumber: metadata.caseNumber, pages: String(metadata.pages),
+        category: metadata.category, detectedActs: metadata.detectedProvisions.map((p) => `${p.sectionNumber} (${p.actName})`),
       });
-
-      progressTracker.updateProgress(
-        doc.id,
-        "COMPLETED",
-        100,
-        "Ingestion protocol finished: Ratio decidendi and citations ready for review."
-      );
-    } catch (err: any) {
-      console.error("OCR Ingestion error:", err);
-      progressTracker.updateProgress(
-        doc.id,
-        "FAILED",
-        0,
-        "Ingestion interrupted by OCR processing exception",
-        err.message
-      );
-      await updateDocumentStatus(doc.id, "failed");
+      if (updated) progressTracker.updateProgress(doc.id, "COMPLETED", 100, "Document processing completed");
+    } catch {
+      console.error("Document processing failed");
+      await updateDocumentStatus(tenantId, doc.id, "failed").catch(() => {});
+      progressTracker.updateProgress(doc.id, "FAILED", 0, "Document processing failed");
     }
   })();
-
-  return c.json(doc, 201);
+  return c.json(documentResponse(doc), 201);
 });
 
-// Milestone Status Transition
-documentRoutes.patch("/:id/status", zValidator("json", updateDocumentStatusSchema), async (c) => {
-  const id = c.req.param("id");
+documentRoutes.patch("/:id/status", requireCounsel, zValidator("json", updateDocumentStatusSchema), async (c) => {
   const { status, ocrText, concordance } = c.req.valid("json");
-
-  const updatedDoc = await updateDocumentStatus(id, status, ocrText, concordance);
-  if (!updatedDoc) {
-    return c.json({ success: false, data: null, error: { message: "Document docket not found" } }, 404);
-  }
-
-  return c.json({ success: true, data: updatedDoc, error: null });
+  const doc = await updateDocumentStatus(c.get("tenantId"), c.req.param("id"), status, ocrText, concordance);
+  return doc ? c.json({ success: true, data: documentResponse(doc), error: null }) : c.json({ error: "Document not found" }, 404);
 });
 
-// Soft-Delete (Tombstone)
-documentRoutes.delete("/:id", async (c) => {
-  const tenantId = c.get("tenantId") || "tenant-supreme-chambers";
-  const id = c.req.param("id");
-
-  const deletedDoc = await softDeleteDocument(tenantId, id);
-  if (!deletedDoc) {
-    return c.json({ success: false, data: null, error: { message: "Document docket not found" } }, 404);
-  }
-
-  return c.json({ success: true, data: deletedDoc, error: null });
+documentRoutes.delete("/:id", requireCounsel, async (c) => {
+  const doc = await softDeleteDocument(c.get("tenantId"), c.req.param("id"));
+  return doc ? c.json({ success: true, data: documentResponse(doc), error: null }) : c.json({ error: "Document not found" }, 404);
 });
 
-// Summary Milestone
-documentRoutes.post("/:id/summary", zValidator("json", saveSummarySchema), async (c) => {
-  const id = c.req.param("id");
-  const input = c.req.valid("json");
-
-  const summary = await saveDocumentSummary({
-    documentId: id,
-    summaryText: input.summaryText,
-    modelUsed: input.modelUsed,
-    keyTakeaways: input.keyTakeaways,
-    executiveSummary: input.executiveSummary,
-    concordance: input.concordance,
-  });
-
-  return c.json({ success: true, data: summary, error: null }, 201);
+documentRoutes.post("/:id/summary", requireCounsel, zValidator("json", saveSummarySchema), async (c) => {
+  const summary = await saveDocumentSummary(c.get("tenantId"), { ...c.req.valid("json"), documentId: c.req.param("id") });
+  return summary ? c.json({ success: true, data: summary, error: null }, 201) : c.json({ error: "Document not found" }, 404);
 });
-
-export default documentRoutes;
