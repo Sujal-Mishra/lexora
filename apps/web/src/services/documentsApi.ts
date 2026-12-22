@@ -1,212 +1,96 @@
-import { LegalDocument } from '../types';
-import { MOCK_DOCUMENTS } from '../data/mockData';
+import type { LegalDocument } from "../types";
+import { apiFetch, apiJson, API_BASE_URL, jsonRequest } from "./http";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8787/api';
-
-const mapDocFromBackend = (doc: any): LegalDocument => {
-  let mappedStatus: LegalDocument['status'] = 'Processed';
-  if (doc.status === 'ready' || doc.status === 'Processed') mappedStatus = 'Processed';
-  else if (doc.status === 'processing') mappedStatus = 'Processing';
-  else if (doc.status === 'uploaded' || doc.status === 'In Queue') mappedStatus = 'In Queue';
-  else if (doc.status === 'failed') mappedStatus = 'Failed';
-
+export const mapDocFromBackend = (doc: any): LegalDocument => {
+  const status: LegalDocument["status"] = doc.status === "ready" ? "Processed" :
+    doc.status === "processing" ? "Processing" : doc.status === "failed" ? "Failed" : "In Queue";
+  const type: LegalDocument["type"] = doc.category === "pleading" ? "Special Leave Petition" :
+    doc.category === "contract" ? "Commercial Award" : doc.category === "fir" ? "Criminal Appeal" : "Judgment";
   return {
-    id: doc.id,
-    filename: doc.filename || doc.title,
-    title: doc.title || doc.filename,
-    courtName: doc.courtName || 'Supreme Court of India',
-    benchDesignation: doc.benchDesignation || 'Appellate Chambers Registry',
-    caseNumber: doc.caseNumber,
-    type: doc.type || (doc.category === 'pleading' ? 'Special Leave Petition' : doc.category === 'contract' ? 'Commercial Award' : 'Judgment'),
-    date: doc.date || (doc.createdAt ? new Date(doc.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '18 Sep 2026'),
-    pages: Number(doc.pages) || 42,
-    status: mappedStatus,
-    fileSize: doc.fileSize || '4.5 MB',
-    verified: doc.verified ?? (mappedStatus === 'Processed'),
-    concordance: doc.concordance || (doc.ocrConfidence ? `${doc.ocrConfidence}%` : '98.5%'),
-    snippet: doc.snippet || doc.ocrText || 'Appellate Chambers indexed docket.',
-    ocrText: doc.ocrText,
-    detectedActs: doc.detectedActs || [],
-    ocrConfidence: doc.ocrConfidence,
-    storagePath: doc.storagePath,
-    tenantId: doc.tenantId,
+    id: doc.id, filename: doc.filename, title: doc.title, courtName: doc.courtName || "Unknown court",
+    caseNumber: doc.caseNumber || undefined, type, date: new Date(doc.createdAt).toLocaleDateString("en-GB"),
+    pages: Number(doc.pages) || 0, status, fileSize: doc.fileSize || undefined,
+    concordance: doc.concordance || undefined, snippet: doc.ocrText || undefined,
+    ocrText: doc.ocrText || undefined, detectedActs: doc.detectedActs || [], tenantId: doc.tenantId,
   };
 };
 
+type Progress = {
+  step: "UPLOADING" | "EXTRACTING_TEXT" | "UNDERSTANDING_STRUCTURE" | "PREPARING_SUMMARY" | "COMPLETED" | "FAILED";
+  progressPercent: number; message: string; error?: string;
+};
+
 export const documentsApi = {
-  async getDocuments(): Promise<LegalDocument[]> {
-    try {
-      const response = await fetch(`${API_BASE_URL}/documents`);
-      if (response.ok) {
-        const data = await response.json();
-        const list = Array.isArray(data) ? data : (data.data || []);
-        if (list.length > 0) {
-          return list.map(mapDocFromBackend);
-        }
-      }
-    } catch (err) {
-      console.warn('API error, falling back to local chambers archive:', err);
-    }
-    return [...MOCK_DOCUMENTS];
+  async getDocuments() {
+    const data = await apiJson<any[]>("/documents");
+    return data.map(mapDocFromBackend);
   },
-
-  async getDocumentById(id: string): Promise<LegalDocument | undefined> {
-    try {
-      const response = await fetch(`${API_BASE_URL}/documents/${id}`);
-      if (response.ok) {
-        const doc = await response.json();
-        if (doc && !doc.error) return mapDocFromBackend(doc);
-      }
-    } catch (err) {
-      console.warn('API error, falling back to local chambers archive:', err);
-    }
-    return MOCK_DOCUMENTS.find((d) => d.id === id || d.filename === id);
+  async search(query: string, category = "All") {
+    const data = await apiJson<any[]>(`/search?q=${encodeURIComponent(query)}&category=${encodeURIComponent(category)}`);
+    return data.map(mapDocFromBackend);
   },
-
-  async uploadDocument(file: File): Promise<LegalDocument> {
-    try {
-      const formData = new FormData();
-      formData.append('document', file);
-      formData.append('filename', file.name);
-      formData.append('title', file.name.replace(/\.pdf$/i, '').replace(/_/g, ' '));
-      const response = await fetch(`${API_BASE_URL}/documents/upload`, {
-        method: 'POST',
-        body: formData,
-      });
-      if (response.ok) {
-        const created = await response.json();
-        return mapDocFromBackend(created);
-      }
-    } catch (err) {
-      console.warn('API upload failed, creating local document instance:', err);
-    }
-
-    const fallbackDoc: LegalDocument = {
-      id: `doc-${Date.now()}`,
-      filename: file.name,
-      title: file.name,
-      courtName: 'Supreme Court of India',
-      benchDesignation: 'Registry Docket Ingestion',
-      type: file.name.toLowerCase().includes('slp')
-        ? 'Special Leave Petition'
-        : file.name.toLowerCase().includes('award')
-        ? 'Commercial Award'
-        : 'Judgment',
-      date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-      pages: Math.floor(Math.random() * 80) + 20,
-      status: 'Processed',
-      fileSize: `${(file.size / (1024 * 1024)).toFixed(1)} MB`,
-      verified: true,
-      concordance: '98.5%',
-      snippet: 'Newly ingested docket through client-side chambers pipeline.',
+  async getDocumentById(id: string) {
+    const response = await apiFetch(`/documents/${encodeURIComponent(id)}`);
+    if (response.status === 404) return undefined;
+    if (!response.ok) throw new Error("Could not load document");
+    return mapDocFromBackend(await response.json());
+  },
+  async uploadDocument(file: File, signal?: AbortSignal) {
+    const form = new FormData();
+    form.append("document", file);
+    return mapDocFromBackend(await apiJson<any>("/documents/upload", { method: "POST", body: form, signal }));
+  },
+  subscribeToProgress(id: string, onProgress: (progress: Progress) => void) {
+    let closed = false;
+    let polling = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let source: EventSource | undefined;
+    const controller = new AbortController();
+    const stop = () => {
+      closed = true; source?.close(); controller.abort();
+      if (timer) clearTimeout(timer);
     };
-    MOCK_DOCUMENTS.unshift(fallbackDoc);
-    return fallbackDoc;
-  },
-
-  subscribeToProgress(
-    documentId: string,
-    onProgress: (progress: {
-      step: 'UPLOADING' | 'EXTRACTING_TEXT' | 'UNDERSTANDING_STRUCTURE' | 'PREPARING_SUMMARY' | 'COMPLETED' | 'FAILED';
-      progressPercent: number;
-      message: string;
-      error?: string;
-    }) => void
-  ): () => void {
-    let isClosed = false;
-
-    if (typeof window !== 'undefined' && window.EventSource) {
+    const receive = (progress: Progress) => {
+      if (closed) return;
+      if (!progress || !["UPLOADING", "EXTRACTING_TEXT", "UNDERSTANDING_STRUCTURE", "PREPARING_SUMMARY", "COMPLETED", "FAILED"].includes(progress.step)
+        || !Number.isFinite(progress.progressPercent) || typeof progress.message !== "string") throw new Error("Invalid document processing status");
+      onProgress(progress);
+      if (progress.step === "COMPLETED" || progress.step === "FAILED") stop();
+    };
+    const poll = async () => {
+      if (closed) return;
       try {
-        const eventSource = new EventSource(`${API_BASE_URL}/documents/${documentId}/progress`);
-
-        eventSource.addEventListener('progress', (e) => {
-          try {
-            const data = JSON.parse(e.data);
-            onProgress(data);
-            if (data.step === 'COMPLETED' || data.step === 'FAILED') {
-              eventSource.close();
-            }
-          } catch (_) {}
+        const response = await apiFetch("/documents/" + encodeURIComponent(id) + "/status", { signal: controller.signal });
+        if (!response.ok) throw new Error("Document progress unavailable");
+        receive((await response.json()).progress);
+      } catch {
+        if (!closed) receive({ step: "FAILED", progressPercent: 0, message: "Unable to retrieve processing status", error: "Could not retrieve status. Check the document repository before uploading again." });
+      }
+      if (!closed) timer = setTimeout(poll, 1000);
+    };
+    const startPolling = () => {
+      if (closed || polling) return;
+      polling = true; source?.close(); void poll();
+    };
+    if (typeof EventSource !== "undefined") {
+      try {
+        source = new EventSource(API_BASE_URL + "/documents/" + encodeURIComponent(id) + "/progress", { withCredentials: true });
+        source.addEventListener("progress", (event) => {
+          if (closed || polling) return;
+          try { receive(JSON.parse(event.data)); } catch { startPolling(); }
         });
-
-        eventSource.onerror = () => {
-          eventSource.close();
-          if (!isClosed) startPolling();
-        };
-
-        return () => {
-          isClosed = true;
-          eventSource.close();
-        };
-      } catch (err) {
-        console.warn('SSE subscription failed, using polling fallback:', err);
-      }
-    }
-
-    function startPolling() {
-      const interval = setInterval(async () => {
-        if (isClosed) {
-          clearInterval(interval);
-          return;
-        }
-        try {
-          const res = await fetch(`${API_BASE_URL}/documents/${documentId}/status`);
-          if (res.ok) {
-            const json = await res.json();
-            if (json.progress) {
-              onProgress(json.progress);
-              if (json.progress.step === 'COMPLETED' || json.progress.step === 'FAILED') {
-                clearInterval(interval);
-              }
-            }
-          }
-        } catch (_) {}
-      }, 700);
-
-      return () => {
-        isClosed = true;
-        clearInterval(interval);
-      };
-    }
-
-    return startPolling();
+        source.onerror = startPolling;
+      } catch { startPolling(); }
+    } else startPolling();
+    return stop;
   },
-
-  getFileUrl(documentId: string): string {
-    return `${API_BASE_URL}/documents/${documentId}/file`;
+  getFileUrl(id: string) { return `${API_BASE_URL}/documents/${encodeURIComponent(id)}/file`; },
+  async updateMilestoneStatus(id: string, status: "uploaded" | "processing" | "ready" | "failed", ocrText?: string, concordance?: string) {
+    const result = await apiJson<{ data: any }>(`/documents/${encodeURIComponent(id)}/status`, jsonRequest("PATCH", { status, ocrText, concordance }));
+    return mapDocFromBackend(result.data);
   },
-
-  async updateMilestoneStatus(
-    id: string,
-    status: 'uploaded' | 'processing' | 'ready' | 'failed',
-    ocrText?: string,
-    concordance?: string
-  ): Promise<LegalDocument | null> {
-    try {
-      const res = await fetch(`${API_BASE_URL}/documents/${id}/status`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status, ocrText, concordance }),
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.data) return mapDocFromBackend(json.data);
-      }
-    } catch (err) {
-      console.warn('Status patch failed:', err);
-    }
-    return null;
-  },
-
-  async deleteDocument(id: string): Promise<boolean> {
-    try {
-      const res = await fetch(`${API_BASE_URL}/documents/${id}`, {
-        method: 'DELETE',
-      });
-      return res.ok;
-    } catch (err) {
-      console.warn('Delete failed:', err);
-      return false;
-    }
+  async deleteDocument(id: string) {
+    await apiJson(`/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
+    return true;
   },
 };

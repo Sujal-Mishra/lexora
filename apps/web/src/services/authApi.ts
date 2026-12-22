@@ -1,75 +1,24 @@
-export interface AuthCredentials {
+import { apiJson, jsonRequest } from "./http";
+
+export interface CounselProfile {
+  id: string;
+  tenantId: string;
+  name: string;
   email: string;
-  password?: string;
-  barRollNumber?: string;
+  designation: string | null;
+  barRollNumber: string | null;
+  chamber: string;
+  role: "admin" | "advocate" | "staff";
 }
-
-export interface AuthResponse {
-  user: {
-    id: string;
-    name: string;
-    designation: string;
-    barRollNumber: string;
-    chamber: string;
-  };
-  token: string;
-}
-
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
+export interface AuthResponse { user: CounselProfile }
 
 export const authApi = {
-  async login(credentials: AuthCredentials): Promise<AuthResponse> {
-    if (API_BASE_URL) {
-      const response = await fetch(`${API_BASE_URL}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(credentials),
-      });
-      if (!response.ok) throw new Error('Authentication failed');
-      return await response.json();
-    }
-
-    // Mock local authentication response
-    return new Promise((resolve) => {
-      setTimeout(() => {
-        resolve({
-          user: {
-            id: 'counsel-01',
-            name: 'Adv. V. Nariman',
-            designation: 'Senior Counsel',
-            barRollNumber: 'SC/1994/DEL',
-            chamber: 'Chambers of Supreme Court of India',
-          },
-          token: 'mock-lexora-session-token',
-        });
-      }, 600);
-    });
+  login(credentials: { email: string; password: string }) {
+    return apiJson<AuthResponse>("/auth/login", jsonRequest("POST", credentials));
   },
-
-  async register(data: Record<string, string>): Promise<AuthResponse> {
-    if (API_BASE_URL) {
-      const response = await fetch(`${API_BASE_URL}/auth/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
-      });
-      if (!response.ok) throw new Error('Registration failed');
-      return await response.json();
-    }
-
-    return new Promise((resolve) => {
-      setTimeout(() => {
-        resolve({
-          user: {
-            id: 'counsel-new',
-            name: data.fullName || 'Learned Advocate',
-            designation: 'Counsel',
-            barRollNumber: data.barRoll || 'BAR/2026',
-            chamber: data.chamberName || 'Supreme Chambers',
-          },
-          token: 'mock-lexora-new-session',
-        });
-      }, 700);
-    });
+  register(data: { email: string; password: string; fullName: string; barRoll: string; chamberName: string }) {
+    return apiJson<AuthResponse>("/auth/register", jsonRequest("POST", data));
   },
+  me() { return apiJson<AuthResponse>("/auth/me"); },
+  logout() { return apiJson<{ success: boolean }>("/auth/logout", jsonRequest("POST")); },
 };
