@@ -1,0 +1,436 @@
+{
+  "fixture": "lexora-synthetic-bilingual-legal-retrieval-v1",
+  "description": "Artificial bilingual legal-style passages, not cases, statute text, legal advice or evidence. Gold labels identify synthetic topics. Section/case-like strings intentionally include near-collisions.",
+  "documents": [
+    {
+      "id": "cheque-en",
+      "topic": "cheque",
+      "language": "en",
+      "text": "Section 138. Dishonour of cheque for insufficient funds. The drawer received a written demand notice within thirty days."
+    },
+    {
+      "id": "cheque-hi",
+      "topic": "cheque",
+      "language": "hi",
+      "text": "धारा १३८. अपर्याप्त निधि के कारण चेक का अनादरण। आहर्ता को लिखित मांग सूचना तीस दिनों के भीतर प्राप्त हुई।"
+    },
+    {
+      "id": "dispatch-en",
+      "topic": "dispatch",
+      "language": "en",
+      "text": "Section 138(2). Sample courier ledger records the notice dispatch tracking number and whether a signed receipt arrived."
+    },
+    {
+      "id": "dispatch-hi",
+      "topic": "dispatch",
+      "language": "hi",
+      "text": "धारा १३८(२)। काल्पनिक कूरियर रजिस्टर में सूचना भेजने की ट्रैकिंग संख्या और हस्ताक्षरित रसीद आने का उल्लेख है।"
+    },
+    {
+      "id": "bail-en",
+      "topic": "bail",
+      "language": "en",
+      "text": "The applicant requested interim release on bail pending trial. Conditions included attending the police station each week."
+    },
+    {
+      "id": "bail-hi",
+      "topic": "bail",
+      "language": "hi",
+      "text": "आवेदक ने विचारण लंबित रहने तक अंतरिम जमानत पर रिहाई मांगी। शर्तों में साप्ताहिक पुलिस थाने में उपस्थिति शामिल थी।"
+    },
+    {
+      "id": "adjournment-en",
+      "topic": "adjournment",
+      "language": "en",
+      "text": "The criminal hearing was adjourned after the witness could not attend. The next date was fixed for testimony."
+    },
+    {
+      "id": "adjournment-hi",
+      "topic": "adjournment",
+      "language": "hi",
+      "text": "गवाह की अनुपस्थिति के कारण आपराधिक सुनवाई स्थगित हुई। साक्ष्य के लिए अगली तारीख निर्धारित की गई।"
+    },
+    {
+      "id": "termination-en",
+      "topic": "termination",
+      "language": "en",
+      "text": "The service agreement required a written termination notice and a cure period for material breach before cancellation."
+    },
+    {
+      "id": "termination-hi",
+      "topic": "termination",
+      "language": "hi",
+      "text": "सेवा अनुबंध में महत्वपूर्ण उल्लंघन पर अनुबंध समाप्त करने से पहले लिखित समाप्ति सूचना और सुधार की अवधि का प्रावधान था।"
+    },
+    {
+      "id": "arbitration-en",
+      "topic": "arbitration",
+      "language": "en",
+      "text": "The contract dispute was referred to an arbitral tribunal. The parties disagreed over the seat of arbitration and hearing venue."
+    },
+    {
+      "id": "arbitration-hi",
+      "topic": "arbitration",
+      "language": "hi",
+      "text": "अनुबंध विवाद मध्यस्थ न्यायाधिकरण को भेजा गया। पक्षों में मध्यस्थता के विधिक स्थान और सुनवाई स्थल पर असहमति थी।"
+    },
+    {
+      "id": "land-en",
+      "topic": "land",
+      "language": "en",
+      "text": "Case No. CIV-2026-0147. The appellant petitioned over a boundary dispute concerning two adjoining plots of agricultural land."
+    },
+    {
+      "id": "land-hi",
+      "topic": "land",
+      "language": "hi",
+      "text": "मामला संख्या CIV-2026-0147। अपीलकर्ता की याचिका में दो सटे हुए कृषि भूखंडों की भूमि सीमा का विवाद है।"
+    },
+    {
+      "id": "eviction-en",
+      "topic": "eviction",
+      "language": "en",
+      "text": "A landlord sought eviction of a tenant for unpaid rent. The tenant disputed whether the demand for arrears had been served."
+    },
+    {
+      "id": "eviction-hi",
+      "topic": "eviction",
+      "language": "hi",
+      "text": "मकान मालिक ने बकाया किराये पर किरायेदार को बेदखल करने की मांग की। किरायेदार ने बकाया मांग सूचना मिलने का विरोध किया।"
+    },
+    {
+      "id": "wages-en",
+      "topic": "wages",
+      "language": "en",
+      "text": "The employee presented attendance records and sought unpaid overtime wages for hours worked beyond the regular shift."
+    },
+    {
+      "id": "wages-hi",
+      "topic": "wages",
+      "language": "hi",
+      "text": "कर्मचारी ने उपस्थिति रजिस्टर पेश कर नियमित पाली से अधिक काम के अवैतनिक अतिरिक्त वेतन की मांग की।"
+    },
+    {
+      "id": "refund-en",
+      "topic": "refund",
+      "language": "en",
+      "text": "The consumer complained about a defective refrigerator and asked the seller for a replacement or refund under the warranty."
+    },
+    {
+      "id": "refund-hi",
+      "topic": "refund",
+      "language": "hi",
+      "text": "उपभोक्ता ने खराब फ्रिज की शिकायत की और वारंटी के तहत विक्रेता से प्रतिस्थापन या धनवापसी की मांग की।"
+    },
+    {
+      "id": "succession-en",
+      "topic": "succession",
+      "language": "en",
+      "text": "The heirs contested a will and requested probate of the deceased person's estate. The original will was examined by the court."
+    },
+    {
+      "id": "succession-hi",
+      "topic": "succession",
+      "language": "hi",
+      "text": "उत्तराधिकारियों ने वसीयत को चुनौती दी और मृतक की संपत्ति के लिए प्रोबेट मांगा। अदालत ने मूल वसीयत की जांच की।"
+    },
+    {
+      "id": "insolvency-en",
+      "topic": "insolvency",
+      "language": "en",
+      "text": "The creditor submitted documentary proof of an unpaid loan to the insolvency resolution professional before claims were consolidated."
+    },
+    {
+      "id": "insolvency-hi",
+      "topic": "insolvency",
+      "language": "hi",
+      "text": "दिवाला समाधान पेशेवर के समक्ष लेनदार ने दावों के समेकन से पहले अवैतनिक ऋण का दस्तावेजी प्रमाण प्रस्तुत किया।"
+    },
+    {
+      "id": "privacy-en",
+      "topic": "privacy",
+      "language": "en",
+      "text": "A resident challenged disclosure of personal records. The petition requested redaction of sensitive identifiers before publication."
+    },
+    {
+      "id": "privacy-hi",
+      "topic": "privacy",
+      "language": "hi",
+      "text": "निवासी ने निजी अभिलेख उजागर करने को चुनौती दी। याचिका में प्रकाशन से पहले संवेदनशील पहचान विवरण हटाने की मांग की गई।"
+    },
+    {
+      "id": "appeal-en",
+      "topic": "appeal",
+      "language": "en",
+      "text": "The appellant requested condonation of delay in filing an appeal and submitted an explanation for missing the deadline."
+    },
+    {
+      "id": "appeal-hi",
+      "topic": "appeal",
+      "language": "hi",
+      "text": "अपीलकर्ता ने विलंब से अपील दाखिल करने पर देरी माफी मांगी और समय सीमा चूकने का स्पष्टीकरण दिया।"
+    },
+    {
+      "id": "maintenance-en",
+      "topic": "maintenance",
+      "language": "en",
+      "text": "A family court application sought monthly financial maintenance for a dependent child and requested evidence of household income."
+    },
+    {
+      "id": "maintenance-hi",
+      "topic": "maintenance",
+      "language": "hi",
+      "text": "परिवार न्यायालय में आश्रित बच्चे के मासिक भरण-पोषण हेतु आवेदन हुआ और पारिवारिक आय के साक्ष्य मांगे गए।"
+    },
+    {
+      "id": "cheating-en",
+      "topic": "cheating",
+      "language": "en",
+      "text": "Section 420. The complaint alleged dishonest inducement and delivery of property through a false representation."
+    },
+    {
+      "id": "cheating-hi",
+      "topic": "cheating",
+      "language": "hi",
+      "text": "धारा ४२०। शिकायत में झूठी प्रस्तुति देकर बेईमानी से संपत्ति दिलवाने का आरोप लगाया गया।"
+    },
+    {
+      "id": "liberty-en",
+      "topic": "liberty",
+      "language": "en",
+      "text": "Article 21. The petition raised protection of personal liberty and challenged an alleged detention without a recorded reason."
+    },
+    {
+      "id": "liberty-hi",
+      "topic": "liberty",
+      "language": "hi",
+      "text": "अनुच्छेद २१। याचिका में व्यक्तिगत स्वतंत्रता के संरक्षण और दर्ज कारण के बिना कथित हिरासत को चुनौती दी गई।"
+    }
+  ],
+  "queries": [
+    {
+      "id": "cheque-q-en",
+      "topic": "cheque",
+      "language": "en",
+      "text": "cheque bounce written demand notice"
+    },
+    {
+      "id": "cheque-q-hi",
+      "topic": "cheque",
+      "language": "hi",
+      "text": "चेक अनादरण की लिखित मांग सूचना"
+    },
+    {
+      "id": "dispatch-q-en",
+      "topic": "dispatch",
+      "language": "en",
+      "text": "courier tracking number for mailed notice and signed receipt"
+    },
+    {
+      "id": "dispatch-q-hi",
+      "topic": "dispatch",
+      "language": "hi",
+      "text": "नोटिस भेजने की कूरियर ट्रैकिंग संख्या और हस्ताक्षरित रसीद"
+    },
+    {
+      "id": "bail-q-en",
+      "topic": "bail",
+      "language": "en",
+      "text": "interim bail release and weekly police reporting"
+    },
+    {
+      "id": "bail-q-hi",
+      "topic": "bail",
+      "language": "hi",
+      "text": "अंतरिम जमानत और हर सप्ताह पुलिस थाने में हाजिरी"
+    },
+    {
+      "id": "adjournment-q-en",
+      "topic": "adjournment",
+      "language": "en",
+      "text": "postponed criminal hearing because witness absent"
+    },
+    {
+      "id": "adjournment-q-hi",
+      "topic": "adjournment",
+      "language": "hi",
+      "text": "गवाह नहीं आया इसलिए आपराधिक सुनवाई स्थगित"
+    },
+    {
+      "id": "termination-q-en",
+      "topic": "termination",
+      "language": "en",
+      "text": "terminate service agreement after breach and opportunity to cure"
+    },
+    {
+      "id": "termination-q-hi",
+      "topic": "termination",
+      "language": "hi",
+      "text": "अनुबंध उल्लंघन के बाद सुधार अवधि और सेवा अनुबंध समाप्ति"
+    },
+    {
+      "id": "arbitration-q-en",
+      "topic": "arbitration",
+      "language": "en",
+      "text": "seat of arbitration and hearing venue for contract dispute"
+    },
+    {
+      "id": "arbitration-q-hi",
+      "topic": "arbitration",
+      "language": "hi",
+      "text": "अनुबंध विवाद में मध्यस्थता का विधिक स्थान और सुनवाई स्थल"
+    },
+    {
+      "id": "land-q-en",
+      "topic": "land",
+      "language": "en",
+      "text": "appeal over boundary between adjacent agricultural plots"
+    },
+    {
+      "id": "land-q-hi",
+      "topic": "land",
+      "language": "hi",
+      "text": "सटे हुए कृषि भूखंडों की सीमा पर अपील और विवाद"
+    },
+    {
+      "id": "eviction-q-en",
+      "topic": "eviction",
+      "language": "en",
+      "text": "eviction of tenant based on unpaid rental arrears"
+    },
+    {
+      "id": "eviction-q-hi",
+      "topic": "eviction",
+      "language": "hi",
+      "text": "बकाया किराया न देने पर किरायेदार की बेदखली"
+    },
+    {
+      "id": "wages-q-en",
+      "topic": "wages",
+      "language": "en",
+      "text": "employee overtime pay and attendance records"
+    },
+    {
+      "id": "wages-q-hi",
+      "topic": "wages",
+      "language": "hi",
+      "text": "उपस्थिति रजिस्टर और कर्मचारी का अतिरिक्त समय का वेतन"
+    },
+    {
+      "id": "refund-q-en",
+      "topic": "refund",
+      "language": "en",
+      "text": "refund or replacement for faulty refrigerator under warranty"
+    },
+    {
+      "id": "refund-q-hi",
+      "topic": "refund",
+      "language": "hi",
+      "text": "वारंटी में खराब फ्रिज बदलने या पैसे वापस लेने की मांग"
+    },
+    {
+      "id": "succession-q-en",
+      "topic": "succession",
+      "language": "en",
+      "text": "inheritance estate dispute original will probate"
+    },
+    {
+      "id": "succession-q-hi",
+      "topic": "succession",
+      "language": "hi",
+      "text": "मृतक की वसीयत और उत्तराधिकारियों की संपत्ति प्रोबेट"
+    },
+    {
+      "id": "insolvency-q-en",
+      "topic": "insolvency",
+      "language": "en",
+      "text": "creditor proof of debt insolvency claims resolution"
+    },
+    {
+      "id": "insolvency-q-hi",
+      "topic": "insolvency",
+      "language": "hi",
+      "text": "दिवाला समाधान में लेनदार का ऋण प्रमाण और दावा"
+    },
+    {
+      "id": "privacy-q-en",
+      "topic": "privacy",
+      "language": "en",
+      "text": "redact sensitive personal identifiers before publishing records"
+    },
+    {
+      "id": "privacy-q-hi",
+      "topic": "privacy",
+      "language": "hi",
+      "text": "अभिलेख सार्वजनिक करने से पहले संवेदनशील निजी पहचान हटाना"
+    },
+    {
+      "id": "appeal-q-en",
+      "topic": "appeal",
+      "language": "en",
+      "text": "condonation of delay filing appeal after deadline"
+    },
+    {
+      "id": "appeal-q-hi",
+      "topic": "appeal",
+      "language": "hi",
+      "text": "समय सीमा के बाद अपील दाखिल करने पर विलंब माफी"
+    },
+    {
+      "id": "maintenance-q-en",
+      "topic": "maintenance",
+      "language": "en",
+      "text": "monthly child maintenance and proof of family income"
+    },
+    {
+      "id": "maintenance-q-hi",
+      "topic": "maintenance",
+      "language": "hi",
+      "text": "आश्रित बच्चे का मासिक भरण-पोषण और परिवार की आय का प्रमाण"
+    },
+    {
+      "id": "cheating-q-en",
+      "topic": "cheating",
+      "language": "en",
+      "text": "dishonest inducement to transfer property false representation"
+    },
+    {
+      "id": "cheating-q-hi",
+      "topic": "cheating",
+      "language": "hi",
+      "text": "झूठी प्रस्तुति से बेईमानीपूर्वक संपत्ति दिलवाने का आरोप"
+    },
+    {
+      "id": "liberty-q-en",
+      "topic": "liberty",
+      "language": "en",
+      "text": "personal liberty and detention without recorded reasons"
+    },
+    {
+      "id": "liberty-q-hi",
+      "topic": "liberty",
+      "language": "hi",
+      "text": "व्यक्तिगत स्वतंत्रता और बिना दर्ज कारण के हिरासत"
+    }
+  ],
+  "citationQueries": [
+    {
+      "id": "exact-section-138-hi",
+      "text": "धारा १३८ की लिखित मांग सूचना",
+      "language": "hi",
+      "topic": "cheque"
+    },
+    {
+      "id": "exact-section-138-2-en",
+      "text": "Section 138(2) courier tracking",
+      "language": "en",
+      "topic": "dispatch"
+    },
+    {
+      "id": "exact-case-civ-2026-0147",
+      "text": "CIV-2026-0147",
+      "language": "mixed",
+      "topic": "land"
+    }
+  ]
+}
