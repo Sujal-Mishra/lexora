@@ -259,3 +259,55 @@ export const documentSummariesRelations = relations(documentSummaries, ({ one })
     references: [documents.id],
   }),
 }));
+
+/** Authored legal drafts are separate from immutable OCR extraction and generated briefs. */
+export const legalDrafts=pgTable("legal_drafts",{
+  id:uuid("id").defaultRandom().primaryKey(),
+  tenantId:uuid("tenant_id").notNull().references(()=>tenants.id,{onDelete:"cascade"}),
+  createdBy:uuid("created_by").notNull(),
+  sourceDocumentId:uuid("source_document_id"),
+  title:varchar("title",{length:250}).notNull(),
+  content:jsonb("content").$type<Record<string,unknown>>().notNull(),
+  revision:integer("revision").notNull().default(0),
+  createdAt:timestamp("created_at",{withTimezone:true}).defaultNow().notNull(),
+  updatedAt:timestamp("updated_at",{withTimezone:true}).defaultNow().notNull(),
+},t=>({
+  tenantDraft:unique("legal_drafts_tenant_id_unique").on(t.tenantId,t.id),
+  owner:foreignKey({name:"legal_drafts_tenant_owner_fk",columns:[t.tenantId,t.createdBy],foreignColumns:[users.tenantId,users.id]}),
+  source:foreignKey({name:"legal_drafts_tenant_source_fk",columns:[t.tenantId,t.sourceDocumentId],foreignColumns:[documents.tenantId,documents.id]}),
+  updated:index("legal_drafts_tenant_updated_idx").on(t.tenantId,t.updatedAt),
+  revisionCheck:check("legal_drafts_revision_nonnegative",sql`${t.revision} >= 0`),
+}));
+export const legalReferenceKind=pgEnum("legal_reference_kind",["source","external"]);
+export const legalDraftReferences=pgTable("legal_draft_references",{
+  id:uuid("id").defaultRandom().primaryKey(),
+  tenantId:uuid("tenant_id").notNull().references(()=>tenants.id,{onDelete:"cascade"}),
+  draftId:uuid("draft_id").notNull(),
+  kind:legalReferenceKind("kind").notNull(),
+  title:varchar("title",{length:500}).notNull(),
+  author:varchar("author",{length:300}),
+  publication:varchar("publication",{length:300}),
+  year:varchar("year",{length:30}),
+  url:text("url"),
+  sourceDocumentId:uuid("source_document_id"),
+  sourceTitle:varchar("source_title",{length:500}),
+  page:integer("page"),
+  startOffset:integer("start_offset"),
+  endOffset:integer("end_offset"),
+  quote:text("quote"),
+  pageHash:varchar("page_hash",{length:64}),
+  sourceStorageEtag:text("source_storage_etag"),
+  sourceType:varchar("source_type",{length:20}),
+  sourceConfidence:integer("source_confidence"),
+  reviewState:varchar("review_state",{length:20}).notNull().default("unreviewed"),
+  revision:integer("revision").notNull().default(0),
+  createdAt:timestamp("created_at",{withTimezone:true}).defaultNow().notNull(),
+  updatedAt:timestamp("updated_at",{withTimezone:true}).defaultNow().notNull(),
+},t=>({
+  draft:foreignKey({name:"legal_references_tenant_draft_fk",columns:[t.tenantId,t.draftId],foreignColumns:[legalDrafts.tenantId,legalDrafts.id]}).onDelete("cascade"),
+  source:foreignKey({name:"legal_references_tenant_document_fk",columns:[t.tenantId,t.sourceDocumentId],foreignColumns:[documents.tenantId,documents.id]}),
+  byDraft:index("legal_references_tenant_draft_idx").on(t.tenantId,t.draftId),
+  shape:check("legal_references_anchor_shape",sql`(${t.kind} = 'source' AND ${t.sourceDocumentId} IS NOT NULL AND ${t.page} > 0 AND ${t.startOffset} >= 0 AND ${t.endOffset} > ${t.startOffset} AND ${t.quote} IS NOT NULL AND ${t.pageHash} IS NOT NULL AND ${t.sourceTitle} IS NOT NULL) OR (${t.kind} = 'external' AND ${t.sourceDocumentId} IS NULL AND ${t.page} IS NULL AND ${t.startOffset} IS NULL AND ${t.endOffset} IS NULL AND ${t.quote} IS NULL AND ${t.pageHash} IS NULL)`),
+  review:check("legal_references_review_state",sql`${t.reviewState} IN ('unreviewed','reviewed')`),
+}));
+

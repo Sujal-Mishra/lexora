@@ -7,6 +7,7 @@ import { usersRouter } from "./routes/users.js";
 import { documentRoutes } from "./routes/documents.js";
 import { summaryRoutes } from "./routes/summaries.js";
 import { searchRoutes } from "./routes/search.js";
+import { draftRoutes } from "./routes/drafts.js";
 import { getDbStatus } from "./db/index.js";
 import { authMiddleware, webOrigin, type AuthVariables } from "./middlewares/auth.js";
 
@@ -42,7 +43,9 @@ api.route("/users", usersRouter);
 api.route("/documents", documentRoutes);
 api.route("/summaries", summaryRoutes);
 api.route("/search", searchRoutes);
+api.route("/drafts", draftRoutes);
 app.route("/api", api);
 app.route("/", api);
 
 export default app;
+
