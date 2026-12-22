@@ -1,1 +1,13 @@
-{"extends":"../tsconfig.json","include":["index.ts","../apps/api/src/**/*.ts"]}
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "typeRoots": ["../apps/api/node_modules/@types"]
+  },
+  "include": ["index.ts", "../apps/api/src/**/*.ts"]
+}
