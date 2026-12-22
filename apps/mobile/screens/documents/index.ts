@@ -1,2 +1,2 @@
-﻿export * from './DocumentsScreen';
+export * from './DocumentsScreen';
 export * from './DocumentViewerScreen';

@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -10,18 +10,27 @@ import {
 } from 'react-native';
 import { Colors } from '../../constants/theme';
 import { Header } from '../../components/Header';
-import { MOCK_DOCUMENTS } from '../../data/mockData';
+import { documentsApi } from '../../services/documentsApi';
+import type { LegalDocument } from '../../types';
 
 export const DocumentViewerScreen: React.FC<{
   documentId: string;
   onBack: () => void;
   onNavigateToSummary: (id: string) => void;
 }> = ({ documentId, onBack, onNavigateToSummary }) => {
-  const doc = MOCK_DOCUMENTS.find((d) => d.id === documentId) || MOCK_DOCUMENTS[1];
+  const [doc, setDoc] = useState<LegalDocument>();
+  const [loading, setLoading] = useState(true);
   const [currentPage, setCurrentPage] = useState(1);
   const [zoomLevel, setZoomLevel] = useState(100);
   const [searchInDoc, setSearchInDoc] = useState('');
-  const totalPages = doc.pages || 142;
+  useEffect(() => {
+    let active = true; setLoading(true); setDoc(undefined);
+    documentsApi.getDocumentById(documentId).then((result) => { if (active) setDoc(result); })
+      .catch(() => {}).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [documentId]);
+  if (!doc) return <SafeAreaView style={styles.safeArea}><Header title="Folio Reader" /><Text style={{padding: 20}}>{loading ? 'Loading…' : 'Document unavailable.'}</Text><TouchableOpacity onPress={onBack}><Text style={{padding: 20}}>Back</Text></TouchableOpacity></SafeAreaView>;
+  const totalPages = doc.pages || 1;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -113,43 +122,19 @@ export const DocumentViewerScreen: React.FC<{
         >
           {/* Folio Formal Court Header */}
           <View style={styles.courtHeader}>
-            <Text style={styles.courtSupreme}>IN THE SUPREME COURT OF INDIA</Text>
+            <Text style={styles.courtSupreme}>{doc.courtName.toUpperCase()}</Text>
             <Text style={styles.courtJurisdiction}>EXTRAORDINARY APPELLATE JURISDICTION</Text>
             <Text style={styles.caseNumber}>{doc.title.toUpperCase()}</Text>
-            <Text style={styles.statutoryCitation}>(Under Article 136 of the Constitution of India)</Text>
+            <Text style={styles.statutoryCitation}>{doc.caseNumber}</Text>
           </View>
 
-          {/* Parties Strip */}
-          <View style={styles.partiesBox}>
-            <Text style={styles.partyText}><Text style={styles.bold}>Petitioner:</Text> Union of India</Text>
-            <Text style={styles.vsText}>VERSUS</Text>
-            <Text style={styles.partyText}><Text style={styles.bold}>Respondent:</Text> K.S. Minerals Ltd.</Text>
-          </View>
-
-          {/* Legal Text Paragraphs with Citation Highlights */}
           <View style={styles.paragraphs}>
-            <Text style={styles.paragraphText}>
-              <Text style={styles.paraNo}>[1] </Text>
-              The present Special Leave Petition raises substantial questions of law of general public importance concerning the extent of judicial scrutiny exercisable under{' '}
-              <Text style={styles.citationHighlight}>Section 34 & 37</Text> of the Arbitration and Conciliation Act, 1996, in relation to sovereign mineral concessions located within the Exclusive Economic Zone under{' '}
-              <Text style={styles.citationHighlight}>Article 297</Text> of the Constitution.
-            </Text>
-
-            <Text style={styles.paragraphText}>
-              <Text style={styles.paraNo}>[2] </Text>
-              It is respectfully submitted that the learned Sole Arbitrator committed fatal{' '}
-              <Text style={styles.citationHighlight}>Section 34(2A) patent illegality</Text> appearing on the face of the arbitral award by unilaterally rewriting commercial formula Clause 14.2 without bilateral consent.
-            </Text>
-
-            <Text style={styles.paragraphText}>
-              <Text style={styles.paraNo}>[3] </Text>
-              The Division Bench of the High Court fell into grave error in affirming the award upon the superficial premise that contractual interpretation is solely within the arbitrator's province, failing to notice that statutory royalty regulations are non-derogable public policy covenants.
-            </Text>
+            <Text style={styles.paragraphText}>{doc.ocrText || 'Extracted text is unavailable.'}</Text>
           </View>
 
           <View style={styles.folioFooter}>
             <Text style={styles.folioFooterLeft}>Folio Page {currentPage} of {totalPages}</Text>
-            <Text style={styles.folioFooterRight}>Adv. V. Nariman, Senior Counsel</Text>
+            <Text style={styles.folioFooterRight}>Lexora</Text>
           </View>
         </View>
       </ScrollView>
@@ -406,4 +391,3 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
 });
-

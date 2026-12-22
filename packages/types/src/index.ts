@@ -74,9 +74,8 @@ export interface ChambersTenant {
   slug?: string;
   plan?: 'boutique' | 'chamber' | 'enterprise';
   status?: 'active' | 'suspended' | 'trial';
-  slug: string;
-  plan: 'boutique' | 'chamber' | 'enterprise';
-  status: 'active' | 'suspended' | 'trial';
+  jurisdiction?: string;
+  address?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -86,8 +85,9 @@ export interface ChambersUser {
   tenantId: string;
   email: string;
   name?: string;
-  ?: string;
-  role: 'super_admin' | 'partner' | 'associate' | 'paralegal' | 'viewer' | 'super_admin' | 'partner' | 'associate' | 'paralegal' | 'viewer'?: string;
+  fullName?: string;
+  role: 'admin' | 'advocate' | 'staff';
+  designation?: string;
   barCouncilId?: string;
   avatarUrl?: string;
   createdAt?: string;
@@ -96,3 +96,22 @@ export interface ChambersUser {
 export type UploadState = 'IDLE' | 'SELECTED' | 'PROCESSING' | 'SUCCESS' | 'ERROR';
 
 export type ScreenTab = 'Home' | 'Documents' | 'Search' | 'Profile';
+
+
+// API-authenticated profile, distinct from legacy display/document types.
+export interface AuthenticatedChambersUser {
+  id: string;
+  tenantId: string;
+  email: string;
+  name: string;
+  role: 'admin' | 'advocate' | 'staff';
+  designation: string | null;
+  barRollNumber: string | null;
+  chamber: string;
+}
+
+export interface ChambersAuthResponse {
+  user: AuthenticatedChambersUser;
+  // Web receives its session in an HTTP-only cookie; native mobile receives a bearer.
+  token?: string;
+}

@@ -1,1 +1,1 @@
-﻿export * from './UploadScreen';
+export * from './UploadScreen';

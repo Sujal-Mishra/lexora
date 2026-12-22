@@ -1,4 +1,4 @@
-﻿import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -12,7 +12,7 @@ import { Colors } from '../../constants/theme';
 import { Header } from '../../components/Header';
 import { QuickAction } from '../../components/QuickAction';
 import { DocumentCard } from '../../components/DocumentCard';
-import { MOCK_DOCUMENTS } from '../../data/mockData';
+import { documentsApi } from '../../services/documentsApi';
 import { LegalDocument } from '../../types';
 
 export const HomeScreen: React.FC<{
@@ -30,6 +30,9 @@ export const HomeScreen: React.FC<{
   onNavigateToSearch,
   onNavigateToProfile,
 }) => {
+  const [documents, setDocuments] = useState<LegalDocument[]>([]);
+  const [error, setError] = useState('');
+  useEffect(() => { let active = true; documentsApi.getDocuments().then((items) => { if (active) setDocuments(items); }).catch(() => { if (active) setError('Could not load documents.'); }); return () => { active = false; }; }, []);
   return (
     <SafeAreaView style={styles.safeArea}>
       <Header
@@ -129,7 +132,7 @@ export const HomeScreen: React.FC<{
             title="Recent Summaries"
             description="Access AI-extracted ratio decidendi, statutory anomalies, and brief notes."
             tag="Synthesized Ratios"
-            onPress={() => onNavigateToSummary('doc-2')}
+            onPress={onNavigateToDocuments}
           />
         </ScrollView>
 
@@ -137,12 +140,13 @@ export const HomeScreen: React.FC<{
         <View style={styles.sectionHeaderRow}>
           <Text style={styles.sectionTitle}>RECENT DOCUMENTS</Text>
           <TouchableOpacity onPress={onNavigateToDocuments}>
-            <Text style={styles.sectionLink}>View All ({MOCK_DOCUMENTS.length}) â†’</Text>
+            <Text style={styles.sectionLink}>View All ({documents.length}) â†’</Text>
           </TouchableOpacity>
         </View>
 
         <View style={styles.documentList}>
-          {MOCK_DOCUMENTS.slice(0, 3).map((doc: LegalDocument) => (
+          {error ? <Text>{error}</Text> : documents.length === 0 ? <Text>No documents yet.</Text> : null}
+          {documents.slice(0, 3).map((doc: LegalDocument) => (
             <DocumentCard
               key={doc.id}
               document={doc}
@@ -382,4 +386,3 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
 });
-

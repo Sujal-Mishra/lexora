@@ -1,112 +1,50 @@
-export interface AuthCredentials {
-  email: string;
-  password?: string;
-  barRollNumber?: string;
+import type { AuthenticatedChambersUser, ChambersAuthResponse } from "../types";
+import { apiJson, ensureCurrent, getSessionRevision, hasSessionToken, setSessionToken } from "./http";
+
+export type CounselProfile = AuthenticatedChambersUser;
+export interface AuthResponse extends ChambersAuthResponse { token: string }
+let profile: CounselProfile | undefined;
+
+function clearSession() {
+  profile = undefined;
+  setSessionToken(undefined);
 }
 
-export interface CounselProfile {
-  id: string;
-  name: string;
-  designation: string;
-  barRollNumber: string;
-  chamber: string;
+async function authenticate(path: string, data: unknown): Promise<AuthResponse> {
+  const revision = getSessionRevision();
+  const response = await apiJson<ChambersAuthResponse>(path, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Lexora-Client": "mobile" },
+    body: JSON.stringify(data),
+  });
+  // Do not complete a delayed sign-in after another authentication changed the session.
+  ensureCurrent(revision);
+  const user = response.user;
+  if (typeof response.token !== "string" || !response.token || !user ||
+      typeof user.id !== "string" || !user.id || typeof user.tenantId !== "string" || !user.tenantId ||
+      typeof user.email !== "string" || typeof user.name !== "string" || typeof user.chamber !== "string" ||
+      !["admin", "advocate", "staff"].includes(user.role)) {
+    throw new Error("API did not return a valid session");
+  }
+  setSessionToken(response.token);
+  profile = user;
+  return { user, token: response.token };
 }
-
-export interface AuthResponse {
-  user: CounselProfile;
-  token: string;
-}
-
-const API_BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL || '';
 
 export const authApi = {
-  async login(credentials: AuthCredentials): Promise<AuthResponse> {
-    if (API_BASE_URL) {
-      try {
-        const response = await fetch(`${API_BASE_URL}/auth/login`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(credentials),
-        });
-        if (response.ok) {
-          return await response.json();
-        }
-      } catch (err) {
-        console.warn('Auth API unavailable, falling back to local credentials session:', err);
-      }
-    }
-
-    return new Promise((resolve) => {
-      setTimeout(() => {
-        resolve({
-          user: {
-            id: 'counsel-01',
-            name: 'Adv. V. Nariman',
-            designation: 'Senior Counsel',
-            barRollNumber: 'SC/1994/DEL',
-            chamber: 'Chambers of Supreme Court of India',
-          },
-          token: 'mock-lexora-mobile-token',
-        });
-      }, 500);
-    });
+  clearSession,
+  getProfile() { return hasSessionToken() ? profile : undefined; },
+  login(credentials: { email: string; password: string }) { return authenticate("/auth/login", credentials); },
+  register(data: Record<string, string>) { return authenticate("/auth/register", data); },
+  async logout() {
+    // Dispatch the revocation with the old bearer, then discard local state immediately.
+    // A late response cannot clear a newly authenticated session.
+    const revoke = hasSessionToken() ? apiJson("/auth/logout", { method: "POST" }) : undefined;
+    clearSession();
+    try { await revoke; } catch {}
   },
-
-  async register(data: Record<string, string>): Promise<AuthResponse> {
-    if (API_BASE_URL) {
-      try {
-        const response = await fetch(`${API_BASE_URL}/auth/register`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(data),
-        });
-        if (response.ok) {
-          return await response.json();
-        }
-      } catch (err) {
-        console.warn('Auth API unavailable, falling back to mock enrollment:', err);
-      }
-    }
-
-    return new Promise((resolve) => {
-      setTimeout(() => {
-        resolve({
-          user: {
-            id: 'counsel-new',
-            name: data.fullName || 'Learned Advocate',
-            designation: 'Counsel',
-            barRollNumber: data.barRoll || 'BAR/2026',
-            chamber: data.chamberName || 'Supreme Chambers',
-          },
-          token: 'mock-lexora-new-session',
-        });
-      }, 600);
-    });
-  },
-
-  async requestPasswordReset(email: string): Promise<{ success: boolean; message: string }> {
-    if (API_BASE_URL) {
-      try {
-        const response = await fetch(`${API_BASE_URL}/auth/forgot-password`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email }),
-        });
-        if (response.ok) {
-          return await response.json();
-        }
-      } catch (err) {
-        console.warn('API unavailable for password reset:', err);
-      }
-    }
-
-    return new Promise((resolve) => {
-      setTimeout(() => {
-        resolve({
-          success: true,
-          message: 'Chambers privilege recovery link transmitted.',
-        });
-      }, 500);
+  requestPasswordReset(email: string) {
+    return apiJson<{ success: boolean; message: string }>("/auth/forgot-password", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }),
     });
   },
 };

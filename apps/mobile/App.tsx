@@ -1,29 +1,23 @@
-﻿import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { Colors } from './constants/theme';
 import { ScreenTab } from './types';
 
 // Core Application Screens
-import { HomeScreen } from './screens/HomeScreen';
-import { DocumentsScreen } from './screens/DocumentsScreen';
-import { DocumentViewerScreen } from './screens/DocumentViewerScreen';
-import { SummaryScreen } from './screens/SummaryScreen';
-import { UploadScreen } from './screens/UploadScreen';
-import { SearchScreen } from './screens/SearchScreen';
-import { SettingsScreen } from './screens/SettingsScreen';
+import { HomeScreen, DocumentsScreen, DocumentViewerScreen, SummaryScreen, UploadScreen, SearchScreen, SettingsScreen } from './screens';
 
 // Authentication Screens
-import { LoginScreen } from './screens/LoginScreen';
-import { RegisterScreen } from './screens/RegisterScreen';
-import { ForgotPasswordScreen } from './screens/ForgotPasswordScreen';
+import { LoginScreen, RegisterScreen, ForgotPasswordScreen } from './screens';
+import { authApi } from './services/authApi';
+import { setSessionExpiredHandler } from './services/http';
 
 // Navigation Components
 import { BottomNav } from './components/BottomNav';
 
 export default function App() {
   // Authentication state
-  const [isAuthenticated, setIsAuthenticated] = useState(true);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [authScreen, setAuthScreen] = useState<'login' | 'register' | 'forgot_password'>('login');
 
   // Primary tab state
@@ -31,8 +25,21 @@ export default function App() {
 
   // Stack / Modal navigation state
   const [activeModal, setActiveModal] = useState<null | 'upload' | 'viewer' | 'summary'>(null);
-  const [selectedDocumentId, setSelectedDocumentId] = useState<string>('doc-1');
-  const [selectedSummaryId, setSelectedSummaryId] = useState<string>('doc-2');
+  const [selectedDocumentId, setSelectedDocumentId] = useState<string>('');
+  const [selectedSummaryId, setSelectedSummaryId] = useState<string>('');
+
+  useEffect(() => {
+    setSessionExpiredHandler(() => {
+      authApi.clearSession();
+      setIsAuthenticated(false);
+      setAuthScreen('login');
+      setCurrentTab('Home');
+      setActiveModal(null);
+      setSelectedDocumentId('');
+      setSelectedSummaryId('');
+    });
+    return () => setSessionExpiredHandler(undefined);
+  }, []);
 
   // Authentication Handlers
   if (!isAuthenticated) {
@@ -156,8 +163,13 @@ export default function App() {
         {currentTab === 'Profile' && (
           <SettingsScreen
             onSignOut={() => {
+              void authApi.logout();
               setIsAuthenticated(false);
               setAuthScreen('login');
+              setCurrentTab('Home');
+              setActiveModal(null);
+              setSelectedDocumentId('');
+              setSelectedSummaryId('');
             }}
           />
         )}
@@ -184,4 +196,3 @@ const styles = StyleSheet.create({
     flex: 1,
   },
 });
-

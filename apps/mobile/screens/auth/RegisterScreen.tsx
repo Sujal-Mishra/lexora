@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -26,16 +26,16 @@ export const RegisterScreen: React.FC<{
   const [errorMessage, setErrorMessage] = useState('');
 
   const handleRegister = async () => {
-    if (!fullName || !email || !barRoll) {
-      setErrorMessage('Please provide your advocate name, bar roll, and chambers email.');
+    if (!fullName.trim() || !email.trim() || !chamberName.trim() || password.length < 12 || password.length > 128) {
+      setErrorMessage('Enter your chambers details and a password of 12-128 characters.');
       return;
     }
     setLoading(true);
     setErrorMessage('');
     try {
-      await authApi.register({ fullName, barRoll, chamberName, email, password });
+      await authApi.register({ fullName: fullName.trim(), barRoll: barRoll.trim(), chamberName: chamberName.trim(), email: email.trim(), password });
       onRegisterSuccess();
-    } catch (err: any) {
+    } catch {
       setErrorMessage('Chambers enrollment failed. Check credentials and retry.');
     } finally {
       setLoading(false);
@@ -64,7 +64,7 @@ export const RegisterScreen: React.FC<{
         <View style={styles.card}>
           <Text style={styles.cardHeading}>Enroll Chambers Seat</Text>
           <Text style={styles.cardSubtitle}>
-            Dedicated tenant sandbox with Bar Council credential verification.
+            Create a chambers account and its first administrator.
           </Text>
 
           {errorMessage ? (
@@ -87,7 +87,7 @@ export const RegisterScreen: React.FC<{
 
           {/* Bar Roll */}
           <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>BAR COUNCIL ENROLLMENT NUMBER</Text>
+            <Text style={styles.fieldLabel}>BAR COUNCIL ENROLLMENT NUMBER (OPTIONAL)</Text>
             <TextInput
               style={styles.textInput}
               value={barRoll}
@@ -131,7 +131,7 @@ export const RegisterScreen: React.FC<{
               style={styles.textInput}
               value={password}
               onChangeText={setPassword}
-              placeholder="Minimum 10 characters"
+              placeholder="Minimum 12 characters"
               placeholderTextColor={Colors.mutedBrown}
               secureTextEntry
             />
@@ -155,7 +155,7 @@ export const RegisterScreen: React.FC<{
         {/* Existing Member Link */}
         <View style={styles.footerLinkRow}>
           <Text style={styles.footerLinkText}>Already have an enrolled seat? </Text>
-          <TouchableOpacity onPress={onNavigateToLogin}>
+          <TouchableOpacity disabled={loading} onPress={onNavigateToLogin}>
             <Text style={styles.footerLinkHighlight}>Chambers Sign In</Text>
           </TouchableOpacity>
         </View>
@@ -163,7 +163,7 @@ export const RegisterScreen: React.FC<{
         {/* Footnote */}
         <View style={styles.securityBox}>
           <Text style={styles.securityText}>
-            Enclave credentials are confirmed against Bar Council rosters before activation.
+            This creates a new chambers account. Bar Council enrollment is self-reported.
           </Text>
         </View>
       </ScrollView>
@@ -318,4 +318,3 @@ const styles = StyleSheet.create({
     lineHeight: 14,
   },
 });
-

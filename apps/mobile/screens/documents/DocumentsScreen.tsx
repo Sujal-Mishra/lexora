@@ -1,4 +1,4 @@
-﻿import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   View,
   Text,
@@ -12,7 +12,7 @@ import {
 import { Colors } from '../../constants/theme';
 import { Header } from '../../components/Header';
 import { DocumentCard } from '../../components/DocumentCard';
-import { MOCK_DOCUMENTS } from '../../data/mockData';
+import { documentsApi } from '../../services/documentsApi';
 import { LegalDocument } from '../../types';
 
 export const DocumentsScreen: React.FC<{
@@ -24,13 +24,16 @@ export const DocumentsScreen: React.FC<{
   const [activeFilter, setActiveFilter] = useState<'All' | 'Processed' | 'In Queue'>('All');
   const [refreshing, setRefreshing] = useState(false);
 
+  const [documents, setDocuments] = useState<LegalDocument[]>([]);
+  const [error, setError] = useState('');
   const onRefresh = () => {
-    setRefreshing(true);
-    setTimeout(() => setRefreshing(false), 800);
+    setRefreshing(true); setError('');
+    documentsApi.getDocuments().then(setDocuments).catch(() => setError('Could not load documents.')).finally(() => setRefreshing(false));
   };
+  useEffect(onRefresh, []);
 
   const filteredDocs = useMemo(() => {
-    return MOCK_DOCUMENTS.filter((doc) => {
+    return documents.filter((doc) => {
       const matchesSearch =
         searchQuery.trim() === '' ||
         doc.filename.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -42,11 +45,12 @@ export const DocumentsScreen: React.FC<{
 
       return matchesSearch && matchesStatus;
     });
-  }, [searchQuery, activeFilter]);
+  }, [searchQuery, activeFilter, documents]);
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <Header title="Chambers Documents" />
+      {error && <Text>{error}</Text>}
 
       <View style={styles.topBar}>
         <View style={styles.searchContainer}>
@@ -77,7 +81,7 @@ export const DocumentsScreen: React.FC<{
                 activeFilter === 'All' && styles.filterChipTextActive,
               ]}
             >
-              ALL ({MOCK_DOCUMENTS.length})
+              ALL ({documents.length})
             </Text>
           </TouchableOpacity>
 
@@ -270,4 +274,3 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
 });
-

@@ -1,4 +1,4 @@
-﻿import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -10,30 +10,29 @@ import {
 } from 'react-native';
 import { Colors } from '../../constants/theme';
 import { Header } from '../../components/Header';
-import { MOCK_DOCUMENTS } from '../../data/mockData';
+import { searchApi } from '../../services/searchApi';
+import type { LegalDocument } from '../../types';
 
 export const SearchScreen: React.FC<{
   onSelectDocument: (id: string) => void;
 }> = ({ onSelectDocument }) => {
-  const [query, setQuery] = useState('patent illegality');
+  const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<'All' | 'Briefs' | 'Precedents'>('All');
 
-  const results = useMemo(() => {
-    return MOCK_DOCUMENTS.filter((doc) => {
-      if (!query.trim()) return true;
-      const q = query.toLowerCase();
-      return (
-        doc.filename.toLowerCase().includes(q) ||
-        doc.title.toLowerCase().includes(q) ||
-        doc.courtName.toLowerCase().includes(q) ||
-        (doc.snippet && doc.snippet.toLowerCase().includes(q))
-      );
-    });
-  }, [query]);
+  const [results, setResults] = useState<LegalDocument[]>([]);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    const timer = setTimeout(() => searchApi.searchCases(query, selectedCategory).then((items) => {
+      if (active) { setResults(items); setError(''); }
+    }).catch(() => { if (active) { setResults([]); setError('Search unavailable.'); } }), 250);
+    return () => { active = false; clearTimeout(timer); };
+  }, [query, selectedCategory]);
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <Header title="Global Search" />
+      {error && <Text>{error}</Text>}
 
       {/* Top Search Bar */}
       <View style={styles.searchBarSection}>
@@ -86,7 +85,7 @@ export const SearchScreen: React.FC<{
           <Text style={styles.resultsCount}>
             {results.length} CONCORDANCE MATCHES
           </Text>
-          <Text style={styles.concordanceScore}>âœ¨ 99.4% Vector Confidence</Text>
+
         </View>
 
         {results.map((doc) => (
@@ -106,16 +105,9 @@ export const SearchScreen: React.FC<{
 
             <Text style={styles.documentName}>{doc.filename}</Text>
 
-            {/* Bronze highlighted snippet */}
-            <View style={styles.snippetBox}>
-              <Text style={styles.snippetText}>
-                â€œ...learned arbitrator committed fatal{' '}
-                <Text style={styles.highlightText}>Section 34(2A) patent illegality</Text> appearing on the face of the award by rewriting commercial formula Clause 14.2 without bilateral consent...â€
-              </Text>
-            </View>
-
+            {doc.snippet && <View style={styles.snippetBox}><Text style={styles.snippetText} numberOfLines={4}>{doc.snippet}</Text></View>}
             <View style={styles.resultFooter}>
-              <Text style={styles.openCta}>Open Folio 14 â†’</Text>
+              <Text style={styles.openCta}>Open document â†’</Text>
               <Text style={styles.foliosText}>{doc.pages} Folios</Text>
             </View>
           </TouchableOpacity>
@@ -317,4 +309,3 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
 });
-

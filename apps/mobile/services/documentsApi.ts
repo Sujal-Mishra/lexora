@@ -1,118 +1,45 @@
-import { LegalDocument } from '../types';
-import { MOCK_DOCUMENTS } from '../data/mockData';
+import type { LegalDocument } from "../types";
+import { apiJson, apiJsonOptional } from "./http";
 
-// Production API URL configured via env or app.json extra
-const API_BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL || '';
+export function mapDocument(doc: any): LegalDocument {
+  return {
+    id: doc.id, filename: doc.filename, title: doc.title, courtName: doc.courtName || "Unknown court",
+    caseNumber: doc.caseNumber || undefined,
+    status: doc.status === "ready" ? "Processed" : doc.status === "processing" ? "Processing" : doc.status === "failed" ? "Failed" : "In Queue",
+    type: doc.category === "pleading" ? "Special Leave Petition" : doc.category === "contract" ? "Commercial Award" : "Judgment",
+    date: new Date(doc.createdAt).toLocaleDateString(), pages: Number(doc.pages) || 0,
+    fileSize: doc.fileSize, snippet: doc.ocrText, ocrText: doc.ocrText, detectedActs: doc.detectedActs,
+  };
+}
+
+type Progress = {
+  step: "UPLOADING" | "EXTRACTING_TEXT" | "UNDERSTANDING_STRUCTURE" | "PREPARING_SUMMARY" | "COMPLETED" | "FAILED";
+  progressPercent: number; message: string; error?: string;
+};
 
 export const documentsApi = {
-  async getDocuments(): Promise<LegalDocument[]> {
-    if (API_BASE_URL) {
-      try {
-        const res = await fetch(`${API_BASE_URL}/documents`);
-        if (!res.ok) throw new Error('Failed to fetch dockets from Hono API');
-        return await res.json();
-      } catch (err) {
-        console.warn('API unavailable, returning local chambers repository:', err);
-      }
-    }
-    return new Promise((resolve) => setTimeout(() => resolve([...MOCK_DOCUMENTS]), 200));
+  async getDocuments() { return (await apiJson<any[]>("/documents")).map(mapDocument); },
+  async getDocumentById(id: string) {
+    const doc = await apiJsonOptional<any>("/documents/" + encodeURIComponent(id));
+    return doc === undefined ? undefined : mapDocument(doc);
   },
-
-  async getDocumentById(id: string): Promise<LegalDocument | undefined> {
-    if (API_BASE_URL) {
-      try {
-        const res = await fetch(`${API_BASE_URL}/documents/${id}`);
-        if (!res.ok) throw new Error('Failed to fetch docket from Hono API');
-        return await res.json();
-      } catch (err) {
-        console.warn('API unavailable, returning local chambers repository:', err);
-      }
-    }
-    return new Promise((resolve) => {
-      const doc = MOCK_DOCUMENTS.find((d) => d.id === id || d.filename === id);
-      setTimeout(() => resolve(doc), 150);
-    });
+  async uploadDocument(file: { name: string; size?: number; uri?: string }) {
+    if (!file.uri) throw new Error("Select a real document before uploading.");
+    const form = new FormData();
+    form.append("document", { uri: file.uri, name: file.name, type: "application/pdf" } as any);
+    return mapDocument(await apiJson<any>("/documents/upload", { method: "POST", body: form }));
   },
-
-  async uploadDocument(file: { name: string; size?: number; uri?: string }): Promise<LegalDocument> {
-    if (API_BASE_URL && file.uri) {
-      const formData = new FormData();
-      formData.append('document', {
-        uri: file.uri,
-        name: file.name,
-        type: 'application/pdf',
-      } as any);
-      const res = await fetch(`${API_BASE_URL}/documents/upload`, {
-        method: 'POST',
-        body: formData,
-      });
-      if (!res.ok) throw new Error('Hono upload failed');
-      return await res.json();
-    }
-
-    return new Promise((resolve) => {
-      const newDoc: LegalDocument = {
-        id: `doc-${Date.now()}`,
-        filename: file.name,
-        title: file.name,
-        courtName: 'Supreme Court of India',
-        benchDesignation: 'Registry Ingestion Pipeline',
-        type: file.name.toLowerCase().includes('slp')
-          ? 'Special Leave Petition'
-          : file.name.toLowerCase().includes('award')
-          ? 'Commercial Award'
-          : 'Judgment',
-        date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-        pages: Math.floor(Math.random() * 60) + 20,
-        status: 'Processed',
-        fileSize: file.size ? `${(file.size / (1024 * 1024)).toFixed(1)} MB` : '5.2 MB',
-        verified: true,
-        concordance: '98.8%',
-        snippet: 'Newly ingested docket through mobile client-side privilege pipeline.',
-      };
-      setTimeout(() => resolve(newDoc), 800);
-    });
-  },
-
-  subscribeToProgress(
-    documentId: string,
-    onProgress: (progress: {
-      step: 'UPLOADING' | 'EXTRACTING_TEXT' | 'UNDERSTANDING_STRUCTURE' | 'PREPARING_SUMMARY' | 'COMPLETED' | 'FAILED';
-      progressPercent: number;
-      message: string;
-      error?: string;
-    }) => void
-  ): () => void {
-    let isClosed = false;
-
+  subscribeToProgress(id: string, onProgress: (progress: Progress) => void) {
     const interval = setInterval(async () => {
-      if (isClosed) {
+      try {
+        const result = await apiJson<{ progress: Progress }>(`/documents/${encodeURIComponent(id)}/status`);
+        onProgress(result.progress);
+        if (result.progress.step === "COMPLETED" || result.progress.step === "FAILED") clearInterval(interval);
+      } catch {
         clearInterval(interval);
-        return;
+        onProgress({ step: "FAILED", progressPercent: 0, message: "Processing status unavailable" });
       }
-      if (API_BASE_URL) {
-        try {
-          const res = await fetch(`${API_BASE_URL}/documents/${documentId}/status`);
-          if (res.ok) {
-            const json = await res.json();
-            if (json.progress) {
-              onProgress(json.progress);
-              if (json.progress.step === 'COMPLETED' || json.progress.step === 'FAILED') {
-                clearInterval(interval);
-              }
-            }
-          }
-        } catch (_) {}
-      }
-    }, 800);
-
-    return () => {
-      isClosed = true;
-      clearInterval(interval);
-    };
-  },
-
-  getFileUrl(documentId: string): string {
-    return API_BASE_URL ? `${API_BASE_URL}/documents/${documentId}/file` : '';
+    }, 1000);
+    return () => clearInterval(interval);
   },
 };

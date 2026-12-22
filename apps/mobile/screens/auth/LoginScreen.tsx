@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -18,20 +18,24 @@ export const LoginScreen: React.FC<{
   onNavigateToRegister: () => void;
   onNavigateToForgotPassword: () => void;
 }> = ({ onLoginSuccess, onNavigateToRegister, onNavigateToForgotPassword }) => {
-  const [email, setEmail] = useState('nariman.senior@chambers.in');
-  const [password, setPassword] = useState('â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
   const handleSignIn = async () => {
+    if (!email.trim() || !password) {
+      setErrorMessage('Enter your chambers email and password.');
+      return;
+    }
     setLoading(true);
     setErrorMessage('');
     try {
-      await authApi.login({ email, password });
+      await authApi.login({ email: email.trim(), password });
       onLoginSuccess();
-    } catch (err: any) {
-      setErrorMessage('Invalid chambers credentials or revoked certificate.');
+    } catch {
+      setErrorMessage('Unable to sign in. Check your email, password, and API connection.');
     } finally {
       setLoading(false);
     }
@@ -70,12 +74,12 @@ export const LoginScreen: React.FC<{
 
           {/* Email / Identifier Field */}
           <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>CHAMBERS EMAIL / BAR ROLL NUMBER</Text>
+            <Text style={styles.fieldLabel}>CHAMBERS EMAIL</Text>
             <TextInput
               style={styles.textInput}
               value={email}
               onChangeText={setEmail}
-              placeholder="e.g. nariman@chambers.in or SC/1994/DEL"
+              placeholder="you@example.com"
               placeholderTextColor={Colors.mutedBrown}
               autoCapitalize="none"
               keyboardType="email-address"
@@ -103,7 +107,7 @@ export const LoginScreen: React.FC<{
           {/* Forgot Password Link */}
           <TouchableOpacity
             style={styles.forgotRow}
-            onPress={onNavigateToForgotPassword}
+            disabled={loading} onPress={onNavigateToForgotPassword}
             activeOpacity={0.7}
           >
             <Text style={styles.forgotText}>Recover Chambers Privilege?</Text>
@@ -123,21 +127,13 @@ export const LoginScreen: React.FC<{
             )}
           </TouchableOpacity>
 
-          {/* Biometric / FIDO2 Quick Action */}
-          <TouchableOpacity
-            style={styles.biometricButton}
-            onPress={handleSignIn}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.biometricIcon}>â–</Text>
-            <Text style={styles.biometricText}>AUTHENTICATE VIA BAR SMARTCARD / FIDO2</Text>
-          </TouchableOpacity>
+
         </View>
 
         {/* Footer Registration Link */}
         <View style={styles.footerLinkRow}>
           <Text style={styles.footerLinkText}>New Supreme Chambers Practice? </Text>
-          <TouchableOpacity onPress={onNavigateToRegister}>
+          <TouchableOpacity disabled={loading} onPress={onNavigateToRegister}>
             <Text style={styles.footerLinkHighlight}>Enroll Chambers</Text>
           </TouchableOpacity>
         </View>
@@ -145,7 +141,7 @@ export const LoginScreen: React.FC<{
         {/* Security Covenant */}
         <View style={styles.securityBox}>
           <Text style={styles.securityText}>
-            ðŸ”’ 256-Bit TLS & Hardware Security Module Verified â€¢ Bar Council of India Compliant
+            ðŸ”’ Authenticated chambers access.
           </Text>
         </View>
       </ScrollView>
@@ -345,4 +341,3 @@ const styles = StyleSheet.create({
     lineHeight: 14,
   },
 });
-
