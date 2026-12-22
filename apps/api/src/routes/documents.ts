@@ -9,6 +9,7 @@ import {
   getDocumentsUpdatedSince, saveDocumentSummary,
 } from "../db/queries.js";
 import type { IngestionProgress } from "../services/progressTracker.js";
+import { notifyFinalizedDocument } from "../services/hostedWake.js";
 import { storageService, uploadConfig, ACCEPTED_TYPES, MAX_FILE_SIZE, detectedMime, UploadValidationError } from "../services/storageService.js";
 import { createLocalUpload, finalizeUpload, getDocumentJob, ownedUpload, reserveUpload } from "../db/documentJobs.js";
 import { requireCounsel, type AuthVariables } from "../middlewares/auth.js";
@@ -79,6 +80,8 @@ documentRoutes.post("/uploads/:id/finalize",async c=>{
   try {
     const result=await finalizeUpload(tenantId,userId,id,upload=>storageService.promoteUpload(upload));
     if(!result) return c.json({error:"Upload is unavailable or expired"},409);
+    // Commit the durable DB job first; wake failure is recovered by the schedule.
+    await notifyFinalizedDocument(result.document.id);
     return c.json(documentResponse(result.document),result.created?201:200);
   } catch(error) { if(error instanceof UploadValidationError) return c.json({error:error.message},409);throw error; }
 });

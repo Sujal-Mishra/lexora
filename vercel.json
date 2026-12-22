@@ -1,0 +1,56 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "installCommand": "npm ci --prefix apps/api --workspaces=false --no-audit --no-fund && npm ci --prefix apps/web --workspaces=false --no-audit --no-fund",
+  "buildCommand": "npm --prefix apps/api run build && npm --prefix apps/web run build",
+  "outputDirectory": "apps/web/dist",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "/api/index?lexora_internal_path=:path*"
+    },
+    {
+      "source": "/:path*",
+      "destination": "/index.html"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        }
+      ]
+    }
+  ],
+  "functions": {
+    "api/ocr-queue.ts": {
+      "maxDuration": 300,
+      "regions": [
+        "iad1"
+      ],
+      "includeFiles": "apps/api/{dist/**,node_modules/pdfjs-dist/**,node_modules/@napi-rs/canvas*/**}",
+      "experimentalTriggers": [
+        {
+          "type": "queue/v2beta",
+          "topic": "lexora-ocr-wake-v1",
+          "maxConcurrency": 1,
+          "retryAfterSeconds": 60,
+          "maxDeliveries": 5
+        }
+      ]
+    }
+  },
+  "schedules": {
+    "lexora-ocr-recovery": {
+      "schedule": "*/30 * * * *",
+      "topic": "lexora-ocr-wake-v1"
+    }
+  }
+}

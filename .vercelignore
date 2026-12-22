@@ -1,0 +1,14 @@
+**/.env
+**/.env.*
+**/node_modules
+**/dist
+**/.git
+.git
+**/uploads
+**/*.traineddata
+**/*.log
+**/tests
+**/scripts
+apps/mobile
+**/.ocr-runtime
+**/*.exe

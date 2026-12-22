@@ -28,6 +28,7 @@
     "@hono/zod-validator": "^0.4.2",
     "@napi-rs/canvas": "0.1.80",
     "@vercel/blob": "3.0.1",
+    "@vercel/queue": "0.12.1",
     "dotenv": "^16.4.7",
     "drizzle-orm": "^0.38.3",
     "hono": "^4.6.14",
