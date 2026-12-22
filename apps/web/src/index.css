@@ -173,3 +173,8 @@
 @media(prefers-reduced-motion:reduce) {
  .lx-spinner { animation:none; }.lx-sidebar,.lx-progress-track>div { transition:none; }
 }
+
+.lx-progress-indeterminate > div { width:28%; animation:lx-transfer 1.4s ease-in-out infinite; }
+@keyframes lx-transfer { from{transform:translateX(-110%)} to{transform:translateX(460%)} }
+@media(prefers-reduced-motion:reduce){.lx-progress-indeterminate > div{animation:none;transform:none}}
+.lx-dropzone .lx-form-actions { justify-content:center; }
