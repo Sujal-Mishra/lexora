@@ -14,6 +14,7 @@ test("persistent authentication, tenant isolation, and document workflow", async
   process.env.LEXORA_AUTH_MODE = "public";
   const uploadDirectory = await mkdtemp(path.join(tmpdir(), "lexora-integration-"));
   process.env.UPLOADS_DIR = uploadDirectory;
+  process.env.LEXORA_STORAGE_MODE = "local";
   const { default: app } = await import("../dist/app.js");
   const { closeDatabase } = await import("../dist/db/index.js");
   const { createSession } = await import("../dist/db/queries.js");
@@ -161,6 +162,10 @@ test("persistent authentication, tenant isolation, and document workflow", async
     assert.equal(doc.tenantId, alpha.user.tenantId);
     assert.equal(doc.storageKey, undefined);
     const pathToDoc = `/api/documents/${doc.id}`;
+    const { runOneDocumentJob } = await import("../dist/worker.js");
+    const queued = await (await request(pathToDoc + "/status", { token: alphaToken })).json();
+    assert.equal(queued.progress.step, "QUEUED");
+    assert.equal(await runOneDocumentJob(undefined, {tenantId:alpha.user.tenantId,documentId:doc.id}), true);
     const summaryPath = `/api/summaries/${doc.id}`;
     let state;
     for (let i = 0; i < 120; i++) {

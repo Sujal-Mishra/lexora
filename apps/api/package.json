@@ -13,7 +13,10 @@
     "auth:provision-developer": "tsx scripts/provision-developer.ts",
     "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio",
+    "worker:dev": "tsx src/worker.ts",
+    "worker:start": "node dist/worker.js",
     "test:ocr": "npm run build && node --test tests/ocr.synthetic.test.mjs",
+    "test:ingestion": "npm run build && node --test tests/ingestion.integration.test.mjs",
     "ocr:check": "tsx scripts/check-native-ocr.ts"
   },
   "dependencies": {

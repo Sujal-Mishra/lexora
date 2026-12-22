@@ -144,7 +144,7 @@ export async function listDocumentsForTenant(tenantId: string) {
   return database().query.documents.findMany({
     where: and(eq(documents.tenantId, tenantId), isNull(documents.deletedAt)),
     orderBy: desc(documents.createdAt),
-    columns: { embedding: false, storageKey: false },
+    columns: { embedding: false, storageKey: false, storageEtag: false },
   });
 }
 
@@ -178,7 +178,7 @@ export async function getDocumentsUpdatedSince(tenantId: string, since: Date) {
   return database().query.documents.findMany({
     where: and(eq(documents.tenantId, tenantId), gt(documents.updatedAt, since)),
     orderBy: desc(documents.updatedAt),
-    columns: { embedding: false, storageKey: false },
+    columns: { embedding: false, storageKey: false, storageEtag: false },
   });
 }
 

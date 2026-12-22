@@ -8,6 +8,20 @@
       "when": 1797920037351,
       "tag": "0000_phase1_foundation",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797927423449,
+      "tag": "0001_document_ingestion",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797927744772,
+      "tag": "0002_original_integrity",
+      "breakpoints": true
     }
   ]
 }

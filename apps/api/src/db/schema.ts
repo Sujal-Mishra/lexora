@@ -6,11 +6,14 @@ import {
   varchar,
   timestamp,
   index,
+  integer,
+  jsonb,
+  check,
   customType,
   unique,
   foreignKey,
 } from "drizzle-orm/pg-core";
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 
 // ─────────────────────────────────────────────────────────
 // CUSTOM TYPE: pgvector column (for AI embeddings / semantic search)
@@ -118,6 +121,8 @@ export const documents = pgTable(
     // Cloudflare R2 / S3 storage key
     storageKey: text("storage_key").notNull(),
     mimeType: varchar("mime_type", { length: 100 }),
+    fileBytes: integer("file_bytes"),
+    storageEtag: text("storage_etag"),
 
     // OCR output layer
     ocrText: text("ocr_text"),
@@ -141,6 +146,7 @@ export const documents = pgTable(
     tenantIdx: index("documents_tenant_id_idx").on(table.tenantId),
     statusIdx: index("documents_status_idx").on(table.status),
     updatedAtIdx: index("documents_updated_at_idx").on(table.updatedAt),
+    tenantDocumentUnique: unique("documents_tenant_document_unique").on(table.tenantId, table.id),
     tenantUploader: foreignKey({
       name: "documents_tenant_uploader_fk",
       columns: [table.tenantId, table.uploadedBy],
@@ -175,6 +181,59 @@ export const documentSummaries = pgTable(
 // ─────────────────────────────────────────────────────────
 // RELATIONS
 // ─────────────────────────────────────────────────────────
+// Private direct-upload reservations: never accept a client-supplied storage pathname.
+export const documentUploads = pgTable("document_uploads", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull(),
+  pathname: text("pathname").notNull().unique(),
+  filename: varchar("filename", { length: 500 }).notNull(),
+  mimeType: varchar("mime_type", { length: 100 }).notNull(),
+  size: integer("size").notNull(),
+  tokenExpiresAt: timestamp("token_expires_at", { withTimezone: true }).notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  documentId: uuid("document_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  cleanedAt: timestamp("cleaned_at", { withTimezone: true }),
+}, t => ({
+  ownerFk: foreignKey({ name: "upload_tenant_user_fk", columns: [t.tenantId, t.userId], foreignColumns: [users.tenantId, users.id] }),
+  documentFk: foreignKey({ name: "upload_tenant_document_fk", columns: [t.tenantId, t.documentId], foreignColumns: [documents.tenantId, documents.id] }).onDelete("cascade"),
+  expiryIdx: index("document_uploads_expiry_idx").on(t.expiresAt),
+  sizeCheck: check("document_upload_size_check", sql`${t.size} > 0 AND ${t.size} <= 26214400`),
+}));
+
+export const documentJobStatusEnum = pgEnum("document_job_status", ["queued", "running", "retry", "succeeded", "failed", "cancelled"]);
+export const documentJobs = pgTable("document_jobs", {
+  documentId: uuid("document_id").primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  status: documentJobStatusEnum("status").default("queued").notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  maxAttempts: integer("max_attempts").default(3).notNull(),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
+  leaseToken: uuid("lease_token"),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }),
+  progress: integer("progress").default(0).notNull(),
+  errorCode: varchar("error_code", { length: 80 }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => ({
+  documentFk: foreignKey({ name: "job_tenant_document_fk", columns: [t.tenantId, t.documentId], foreignColumns: [documents.tenantId, documents.id] }).onDelete("cascade"),
+  queueIdx: index("document_jobs_queue_idx").on(t.status, t.nextAttemptAt, t.leaseUntil),
+  attemptCheck: check("document_job_attempt_check", sql`${t.attempts} >= 0 AND ${t.maxAttempts} BETWEEN 1 AND 10 AND ${t.attempts} <= ${t.maxAttempts}`),
+  leaseCheck: check("document_job_lease_check", sql`(${t.status} = 'running' AND ${t.leaseToken} IS NOT NULL AND ${t.leaseUntil} IS NOT NULL) OR (${t.status} <> 'running' AND ${t.leaseToken} IS NULL AND ${t.leaseUntil} IS NULL)`),
+  progressCheck: check("document_job_progress_check", sql`${t.progress} BETWEEN 0 AND 100`),
+}));
+
+export const documentExtractions = pgTable("document_extractions", {
+  documentId: uuid("document_id").primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  pageResults: jsonb("page_results").$type<Array<{page:number; text:string; source:"text-layer"|"ocr"|"empty"; confidence:number|null}>>().notNull(),
+  warnings: jsonb("warnings").$type<string[]>().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => ({
+  documentFk: foreignKey({ name: "extraction_tenant_document_fk", columns: [t.tenantId, t.documentId], foreignColumns: [documents.tenantId, documents.id] }).onDelete("cascade"),
+}));
+
 export const tenantsRelations = relations(tenants, ({ many }) => ({
   users: many(users),
   documents: many(documents),

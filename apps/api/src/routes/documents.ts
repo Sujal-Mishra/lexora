@@ -2,20 +2,20 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { bodyLimit } from "hono/body-limit";
 import { zValidator } from "@hono/zod-validator";
+import { z } from "zod";
 import { createDocumentSchema, updateDocumentStatusSchema, saveSummarySchema } from "../validators/schemas.js";
 import {
   createDocument, listDocumentsForTenant, getDocumentById, updateDocumentStatus, softDeleteDocument,
   getDocumentsUpdatedSince, saveDocumentSummary,
 } from "../db/queries.js";
-import { processDocumentOcr } from "../services/ocrService.js";
-import { progressTracker, type IngestionProgress } from "../services/progressTracker.js";
-import { storageService } from "../services/storageService.js";
+import type { IngestionProgress } from "../services/progressTracker.js";
+import { storageService, uploadConfig, ACCEPTED_TYPES, MAX_FILE_SIZE, detectedMime, UploadValidationError } from "../services/storageService.js";
+import { createLocalUpload, finalizeUpload, getDocumentJob, ownedUpload, reserveUpload } from "../db/documentJobs.js";
 import { requireCounsel, type AuthVariables } from "../middlewares/auth.js";
 
 export const documentRoutes = new Hono<{ Variables: AuthVariables }>();
-const MAX_FILE_SIZE = 100 * 1024 * 1024;
 
-function progressFor(doc: NonNullable<Awaited<ReturnType<typeof getDocumentById>>>): IngestionProgress {
+async function progressFor(doc: NonNullable<Awaited<ReturnType<typeof getDocumentById>>>): Promise<IngestionProgress> {
   if (doc.status === "ready" || doc.status === "failed") {
     return {
       documentId: doc.id, step: doc.status === "ready" ? "COMPLETED" : "FAILED",
@@ -24,13 +24,20 @@ function progressFor(doc: NonNullable<Awaited<ReturnType<typeof getDocumentById>
       updatedAt: doc.updatedAt.toISOString(),
     };
   }
-  const activeProgress = progressTracker.findProgress(doc.id);
-  if (activeProgress) return activeProgress;
-  // The real upload/processing state is persisted; a process restart can lose
-  // transient progress, so don't pretend that a new upload is underway.
+  const job=await getDocumentJob(doc.tenantId,doc.id);
+  if(job) {
+    const common={documentId:doc.id,updatedAt:job.updatedAt.toISOString(),attempts:job.attempts,maxAttempts:job.maxAttempts};
+    if(job.status==="queued") return {...common,step:"QUEUED",progressPercent:0,message:"Document saved; waiting for extraction worker"};
+    if(job.status==="retry") return {...common,step:"RETRY_WAIT",progressPercent:0,message:"Temporary processing interruption; retry scheduled"};
+    if(job.status==="running") {
+      if(job.leaseUntil && job.leaseUntil.getTime()<=Date.now()) return {...common,step:"RETRY_WAIT",progressPercent:0,message:"Worker lease interrupted; waiting for recovery"};
+      const step=job.progress>=85?"PREPARING_SUMMARY":job.progress>=65?"UNDERSTANDING_STRUCTURE":"EXTRACTING_TEXT";
+      return {...common,step,progressPercent:job.progress,message:"Extraction worker processing document"};
+    }
+  }
+  // Legacy metadata-only records have no job; report the persisted status honestly.
   return {
-    documentId: doc.id,
-    step: doc.status === "processing" ? "EXTRACTING_TEXT" : "UPLOADING",
+    documentId: doc.id, step: doc.status === "processing" ? "EXTRACTING_TEXT" : "UPLOADING",
     progressPercent: 0,
     message: doc.status === "processing" ? "Processing status saved; live progress is unavailable" : "Document record saved; live progress is unavailable",
     updatedAt: doc.updatedAt.toISOString(),
@@ -38,7 +45,7 @@ function progressFor(doc: NonNullable<Awaited<ReturnType<typeof getDocumentById>
 }
 
 function documentResponse(doc: NonNullable<Awaited<ReturnType<typeof getDocumentById>>>) {
-  const { storageKey: _key, ...record } = doc;
+  const { storageKey: _key, storageEtag: _etag, ...record } = doc;
   return record;
 }
 
@@ -50,49 +57,70 @@ documentRoutes.get("/sync", async (c) => {
   return c.json({ success: true, data: await getDocumentsUpdatedSince(c.get("tenantId"), since), error: null });
 });
 
-documentRoutes.post("/upload-url", (c) => c.json({ error: "Use the authenticated multipart upload endpoint" }, 501));
+documentRoutes.get("/upload-config", c=>c.json(uploadConfig));
+const uploadSchema=z.object({
+  filename:z.string().trim().min(1).max(500).refine(s=>!/[/\\\x00-\x1f\x7f]/.test(s),"File name is invalid"),
+  size:z.number().int().min(1).max(MAX_FILE_SIZE),
+  mimeType:z.enum(ACCEPTED_TYPES),
+}).strict();
+documentRoutes.post("/uploads/initiate",zValidator("json",uploadSchema), async c=>{
+  if(uploadConfig.mode!=="blob"||!uploadConfig.enabled) return c.json({error:"Private cloud uploads are unavailable"},503);
+  await storageService.assertPrivateStore();
+  const reservation=await reserveUpload({tenantId:c.get("tenantId"),userId:c.get("userId"),...c.req.valid("json")});
+  if(!reservation) return c.json({error:"Upload quota reached; try again later or contact your administrator"},429);
+  const signing=await storageService.createUploadAuthorization(reservation);
+  return c.json({uploadId:reservation.id,...signing,expiresAt:reservation.tokenExpiresAt.toISOString()},201);
+});
+documentRoutes.post("/uploads/:id/finalize",async c=>{
+  if(uploadConfig.mode!=="blob"||!uploadConfig.enabled) return c.json({error:"Private cloud uploads are unavailable"},503);
+  const tenantId=c.get("tenantId"),userId=c.get("userId"),id=c.req.param("id");
+  const reservation=await ownedUpload(tenantId,userId,id);
+  if(!reservation) return c.json({error:"Upload not found"},404);
+  try {
+    const result=await finalizeUpload(tenantId,userId,id,upload=>storageService.promoteUpload(upload));
+    if(!result) return c.json({error:"Upload is unavailable or expired"},409);
+    return c.json(documentResponse(result.document),result.created?201:200);
+  } catch(error) { if(error instanceof UploadValidationError) return c.json({error:error.message},409);throw error; }
+});
+documentRoutes.post("/upload-url", (c) => c.json({ error: "Use the authenticated upload configuration endpoint" }, 501));
 
 documentRoutes.get("/:id/progress", async (c) => {
-  const doc = await getDocumentById(c.get("tenantId"), c.req.param("id"));
-  if (!doc) return c.json({ error: "Document not found" }, 404);
+  const tenantId=c.get("tenantId"),docId=c.req.param("id");
+  if(!await getDocumentById(tenantId,docId)) return c.json({error:"Document not found"},404);
   return streamSSE(c, async (stream) => {
-    const initial = progressFor(doc);
-    await stream.writeSSE({ data: JSON.stringify(initial), event: "progress" });
-    if (initial.step === "COMPLETED" || initial.step === "FAILED") return;
-    const unsubscribe = progressTracker.subscribe(doc.id, async (progress) => {
-      try { await stream.writeSSE({ data: JSON.stringify(progress), event: "progress" }); } catch {}
-    });
-    stream.onAbort(unsubscribe);
-    try {
-      // Clients reconnect periodically so sessions and document access are rechecked.
-      for (let i = 0; i < 30 && !stream.aborted; i++) {
-        const current = progressTracker.getProgress(doc.id);
-        if (current.step === "COMPLETED" || current.step === "FAILED") break;
-        await stream.sleep(1000);
-      }
-    } finally {
-      unsubscribe();
+    // Workers run in a separate process; progress comes from PostgreSQL, not memory.
+    let last="";
+    for(let i=0;i<25&&!stream.aborted;i++){
+      const doc=await getDocumentById(tenantId,docId);
+      if(!doc) return;
+      const progress=await progressFor(doc), payload=JSON.stringify(progress);
+      if(payload!==last){await stream.writeSSE({data:payload,event:"progress"});last=payload;}
+      if(progress.step==="COMPLETED"||progress.step==="FAILED") return;
+      await stream.sleep(1000);
     }
   });
 });
 
 documentRoutes.get("/:id/status", async (c) => {
   const doc = await getDocumentById(c.get("tenantId"), c.req.param("id"));
-  return doc ? c.json({ progress: progressFor(doc), document: documentResponse(doc) }) : c.json({ error: "Document not found" }, 404);
+  return doc ? c.json({ progress: await progressFor(doc), document: documentResponse(doc) }) : c.json({ error: "Document not found" }, 404);
 });
 
 documentRoutes.get("/:id/file", async (c) => {
   const tenantId = c.get("tenantId");
   const doc = await getDocumentById(tenantId, c.req.param("id"));
   if (!doc) return c.json({ error: "Document not found" }, 404);
-  const buffer = await storageService.getFileBuffer(tenantId, doc.storageKey);
-  if (!buffer) return c.json({ error: "Original document unavailable" }, 404);
+  const file = await storageService.openFile(tenantId, doc.storageKey);
+  if (!file) return c.json({ error: "Original document unavailable" }, 404);
   const safeName = doc.filename.replace(/[^a-zA-Z0-9._-]/g, "_");
   const mime = doc.mimeType || "application/octet-stream";
-  return c.body(new Uint8Array(buffer), 200, {
+  if((file.contentType && file.contentType!==mime)||(doc.fileBytes!=null&&file.size!==doc.fileBytes)||(doc.storageEtag!=null&&file.etag!==doc.storageEtag)){await file.stream.cancel().catch(()=>{});return c.json({error:"Original document metadata differs"},409);}
+  return c.body(file.stream, 200, {
     "Content-Type": mime,
+    "Content-Length": String(file.size),
     "Content-Disposition": `${mime === "application/pdf" || mime.startsWith("image/") ? "inline" : "attachment"}; filename="${safeName}"`,
     "X-Content-Type-Options": "nosniff",
+    "Cache-Control":"private, no-store",
   });
 });
 
@@ -108,66 +136,29 @@ documentRoutes.post("/", zValidator("json", createDocumentSchema), async (c) => 
   return c.json(documentResponse(created), 201);
 });
 
-function detectedMime(buffer: Buffer): string | undefined {
-  if (buffer.subarray(0, 5).toString() === "%PDF-") return "application/pdf";
-  if (buffer.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) return "image/png";
-  if (buffer.subarray(0, 3).equals(Buffer.from([255,216,255]))) return "image/jpeg";
-  if (buffer.subarray(0, 4).equals(Buffer.from([73,73,42,0])) || buffer.subarray(0, 4).equals(Buffer.from([77,77,0,42]))) return "image/tiff";
-  return undefined;
-}
-
 documentRoutes.post("/upload", bodyLimit({ maxSize: MAX_FILE_SIZE + 65536 }), async (c) => {
-  const tenantId = c.get("tenantId");
-  const uploadedBy = c.get("userId");
-  const body = await c.req.parseBody().catch(() => null);
-  const file = body?.document;
+  if(uploadConfig.mode!=="local"||!uploadConfig.enabled) return c.json({error:"Use authorized direct cloud upload"},503);
+  const tenantId = c.get("tenantId"), userId = c.get("userId");
+  const body = await c.req.parseBody().catch(() => null), file = body?.document;
   if (!(file instanceof File) || !file.size) return c.json({ error: "A document file is required" }, 400);
-  if (file.size > MAX_FILE_SIZE) return c.json({ error: "Document exceeds 100 MB" }, 413);
-  const filename = file.name.slice(0, 500);
-  const buffer = Buffer.from(await file.arrayBuffer());
-  const mimeType = detectedMime(buffer);
-  if (!mimeType) return c.json({ error: "Upload a PDF, PNG, JPEG or TIFF document" }, 415);
+  if (file.size > MAX_FILE_SIZE) return c.json({ error: "Document exceeds 25 MiB" }, 413);
+  const buffer = Buffer.from(await file.arrayBuffer()), mimeType = detectedMime(buffer);
+  if (!mimeType) return c.json({ error: "Upload a PDF, PNG or JPEG document" }, 415);
+  const parsed=uploadSchema.safeParse({filename:file.name,size:file.size,mimeType});
+  if(!parsed.success) return c.json({error:"Invalid file name or size"},400);
   const storageKey = await storageService.saveFile(tenantId, buffer);
-  let doc: Awaited<ReturnType<typeof createDocument>>;
   try {
-    doc = await createDocument({
-      tenantId, uploadedBy, filename, title: filename.replace(/\.[^.]+$/, "").replace(/_/g, " "),
-      storageKey, mimeType, fileSize: `${(buffer.length / (1024 * 1024)).toFixed(2)} MB`, pages: null,
-    });
-  } catch (error) {
-    await storageService.removeFile(tenantId, storageKey).catch(() => {});
+    const doc=await createLocalUpload({tenantId,userId,...parsed.data,storageKey});
+    return c.json(documentResponse(doc),201);
+  } catch(error) {
+    // A lost commit acknowledgement is ambiguous; do not delete a potentially committed original.
+    // This local-only adapter may leave an orphan for explicit fixture/store cleanup.
     throw error;
   }
-
-  progressTracker.updateProgress(doc.id, "UPLOADING", 25, "Document received");
-  void (async () => {
-    try {
-      await updateDocumentStatus(tenantId, doc.id, "processing");
-      const metadata = await processDocumentOcr(buffer, filename, (percent, message) => {
-        const step = percent >= 85 ? "PREPARING_SUMMARY" : percent >= 70 ? "UNDERSTANDING_STRUCTURE" : "EXTRACTING_TEXT";
-        progressTracker.updateProgress(doc.id, step, percent, message);
-      });
-      const summary = await saveDocumentSummary(tenantId, {
-        documentId: doc.id, summaryText: metadata.rawText.slice(0, 2000),
-        modelUsed: "Lexora-OCR-rules", keyTakeaways: metadata.keyTakeaways,
-        executiveSummary: `Extracted text from ${filename}.`, concordance: metadata.concordance,
-      });
-      if (!summary) return;
-      const updated = await updateDocumentStatus(tenantId, doc.id, "ready", metadata.rawText, metadata.concordance, {
-        courtName: metadata.courtName, caseNumber: metadata.caseNumber, pages: String(metadata.pages),
-        category: metadata.category, detectedActs: metadata.detectedProvisions.map((p) => `${p.sectionNumber} (${p.actName})`),
-      });
-      if (updated) progressTracker.updateProgress(doc.id, "COMPLETED", 100, "Document processing completed");
-    } catch {
-      console.error("Document processing failed");
-      await updateDocumentStatus(tenantId, doc.id, "failed").catch(() => {});
-      progressTracker.updateProgress(doc.id, "FAILED", 0, "Document processing failed");
-    }
-  })();
-  return c.json(documentResponse(doc), 201);
 });
 
 documentRoutes.patch("/:id/status", requireCounsel, zValidator("json", updateDocumentStatusSchema), async (c) => {
+  if(await getDocumentJob(c.get("tenantId"),c.req.param("id"))) return c.json({error:"Worker-managed status cannot be edited manually"},409);
   const { status, ocrText, concordance } = c.req.valid("json");
   const doc = await updateDocumentStatus(c.get("tenantId"), c.req.param("id"), status, ocrText, concordance);
   return doc ? c.json({ success: true, data: documentResponse(doc), error: null }) : c.json({ error: "Document not found" }, 404);
@@ -179,6 +170,7 @@ documentRoutes.delete("/:id", requireCounsel, async (c) => {
 });
 
 documentRoutes.post("/:id/summary", requireCounsel, zValidator("json", saveSummarySchema), async (c) => {
+  if(await getDocumentJob(c.get("tenantId"),c.req.param("id"))) return c.json({error:"Worker-generated extraction cannot be overwritten"},409);
   const summary = await saveDocumentSummary(c.get("tenantId"), { ...c.req.valid("json"), documentId: c.req.param("id") });
   return summary ? c.json({ success: true, data: summary, error: null }, 201) : c.json({ error: "Document not found" }, 404);
 });

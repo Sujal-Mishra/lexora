@@ -1,4 +1,6 @@
 export type IngestionStep =
+  | 'QUEUED'
+  | 'RETRY_WAIT'
   | 'UPLOADING'
   | 'EXTRACTING_TEXT'
   | 'UNDERSTANDING_STRUCTURE'
@@ -12,6 +14,8 @@ export interface IngestionProgress {
   progressPercent: number;
   message: string;
   error?: string;
+  attempts?: number;
+  maxAttempts?: number;
   updatedAt: string;
 }
 
