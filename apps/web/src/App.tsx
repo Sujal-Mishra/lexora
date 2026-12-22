@@ -1,4 +1,4 @@
-﻿import React from 'react';
+import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { ChambersLayout } from './components/layout/ChambersLayout';
 import { DashboardPage } from './pages/dashboard';
@@ -9,7 +9,12 @@ import { SearchPage } from './pages/search';
 import { SettingsPage } from './pages/settings';
 import { PortalPage } from './pages/portal';
 import { LoginPage, RegisterPage, ForgotPasswordPage } from './pages/auth';
-import { AuthProvider } from './services/AuthContext';
+import { AuthProvider, useAuth } from './services/AuthContext';
+
+function PublicAccountRoute({ children }: { children: React.ReactNode }) {
+  const { config } = useAuth();
+  return config.registrationEnabled ? <>{children}</> : <Navigate to="/auth/login" replace />;
+}
 
 export const App: React.FC = () => {
   return (
@@ -82,8 +87,8 @@ export const App: React.FC = () => {
         />
 
         <Route path="/auth/login" element={<LoginPage />} />
-        <Route path="/auth/register" element={<RegisterPage />} />
-        <Route path="/auth/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/auth/register" element={<PublicAccountRoute><RegisterPage /></PublicAccountRoute>} />
+        <Route path="/auth/forgot-password" element={<PublicAccountRoute><ForgotPasswordPage /></PublicAccountRoute>} />
         <Route path="/summary" element={<ChambersLayout><SummaryPage /></ChambersLayout>} />
 
         <Route path="*" element={<Navigate to="/" replace />} />

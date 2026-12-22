@@ -11,9 +11,21 @@ export interface CounselProfile {
   role: "admin" | "advocate" | "staff";
 }
 export interface AuthResponse { user: CounselProfile }
+export interface AuthConfig {
+  mode: "developer" | "public";
+  registrationEnabled: boolean;
+}
+type LoginCredentials = { email: string; password: string } | { name: string; password: string };
 
 export const authApi = {
-  login(credentials: { email: string; password: string }) {
+  async config(): Promise<AuthConfig> {
+    const config = await apiJson<AuthConfig>("/auth/config");
+    if (!config || !["developer", "public"].includes(config.mode) || config.registrationEnabled !== (config.mode === "public")) {
+      throw new Error("Invalid authentication configuration");
+    }
+    return config;
+  },
+  login(credentials: LoginCredentials) {
     return apiJson<AuthResponse>("/auth/login", jsonRequest("POST", credentials));
   },
   register(data: { email: string; password: string; fullName: string; barRoll: string; chamberName: string }) {

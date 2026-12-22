@@ -51,6 +51,11 @@ export async function getUserByEmail(email: string) {
   return database().query.users.findFirst({ where: eq(users.email, email), with: { tenant: true } });
 }
 
+export async function getCredentialUserById(userId: string) {
+  if (!uuid.safeParse(userId).success) return undefined;
+  return database().query.users.findFirst({ where: eq(users.id, userId), with: { tenant: true } });
+}
+
 export async function getUserById(tenantId: string, userId: string) {
   if (!uuid.safeParse(userId).success) return undefined;
   const [profile] = await database().select(publicUserColumns).from(users)

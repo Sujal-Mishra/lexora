@@ -2,6 +2,7 @@ import type { MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 import { findSession } from "../db/queries.js";
 import { hashToken, SESSION_COOKIE } from "../services/authService.js";
+import { authPolicy } from "../services/authPolicy.js";
 
 export type UserRole = "admin" | "advocate" | "staff";
 export type AuthVariables = {
@@ -27,7 +28,9 @@ export const authMiddleware: MiddlewareHandler<{ Variables: AuthVariables }> = a
 
   const digest = hashToken(token);
   const session = await findSession(digest);
-  if (!session) return c.json({ error: "Session expired or invalid" }, 401);
+  if (!session || !authPolicy.permitsUser(session.user.id)) {
+    return c.json({ error: "Session expired or invalid" }, 401);
+  }
   c.set("tenantId", session.user.tenantId);
   c.set("userId", session.user.id);
   c.set("userRole", session.user.role);

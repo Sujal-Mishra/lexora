@@ -2,15 +2,20 @@ import { Hono } from "hono";
 import { deleteCookie, setCookie } from "hono/cookie";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
-import { changePassword, deleteSession, findSession, getUserByEmail, registerChambers } from "../db/queries.js";
+import { changePassword, deleteSession, findSession, getCredentialUserById, getUserByEmail, registerChambers } from "../db/queries.js";
 import { authMiddleware, webOrigin, type AuthVariables } from "../middlewares/auth.js";
 import { hashPassword, issueSession, verifyPassword, SESSION_COOKIE, SESSION_SECONDS } from "../services/authService.js";
+import { authPolicy, normalizeDeveloperName } from "../services/authPolicy.js";
 
 export const authRoutes = new Hono<{ Variables: AuthVariables }>();
 
 export const emailSchema = z.string().trim().toLowerCase().email().max(255);
 export const passwordSchema = z.string().min(12).max(128);
-const loginSchema = z.object({ email: emailSchema, password: z.string().min(1).max(128) });
+const emailLoginSchema = z.object({ email: emailSchema, password: z.string().min(1).max(128) }).strict();
+const developerLoginSchema = z.object({
+  name: z.string().min(1).max(128), password: z.string().min(1).max(128),
+}).strict();
+const loginSchema = z.union([emailLoginSchema, developerLoginSchema]);
 const registerSchema = z.object({
   email: emailSchema, password: passwordSchema, fullName: z.string().trim().min(1).max(255),
   chamberName: z.string().trim().min(1).max(255), barRoll: z.string().trim().max(100).optional(),
@@ -39,26 +44,47 @@ authRoutes.use("*", async (c, next) => {
   await next();
 });
 
+authRoutes.get("/config", (c) => c.json({
+  mode: authPolicy.mode, registrationEnabled: authPolicy.registrationEnabled,
+}));
+
 authRoutes.post("/login", zValidator("json", loginSchema), async (c) => {
-  const { email, password } = c.req.valid("json");
+  const input = c.req.valid("json");
+  const developer = authPolicy.mode === "developer";
+  if (!authPolicy.configured) return c.json({ error: "Developer access is not configured. Contact the Lexora administrator." }, 503);
+  const normalizedName = "name" in input ? normalizeDeveloperName(input.name) : null;
+  if ((developer && !normalizedName) || (!developer && !("email" in input))) {
+    return c.json({ error: developer ? "Enter your assigned developer name and password" : "Enter your email address and password" }, 400);
+  }
+
+  const identifier = developer ? normalizedName! : ("email" in input ? input.email : "");
+  const invalidCredentials = developer ? "Invalid name or password" : "Invalid email or password";
   const now = Date.now();
   for (const [key, attempt] of attempts) if (attempt.expires <= now) attempts.delete(key);
-  const prior = attempts.get(email);
+  const prior = attempts.get(identifier);
   if (prior && prior.failures >= 8) {
     return c.json({ error: "Too many attempts. Try again later." }, 429);
   }
   if (attempts.size >= 10000 && !prior) return c.json({ error: "Too many attempts. Try again later." }, 429);
-  attempts.set(email, { failures: (prior?.failures || 0) + 1, expires: prior?.expires || now + LOGIN_WINDOW });
-  const user = await getUserByEmail(email);
-  const valid = await verifyPassword(password, user?.passwordHash);
-  if (!user || !valid) {
-    return c.json({ error: "Invalid email or password" }, 401);
+  attempts.set(identifier, { failures: (prior?.failures || 0) + 1, expires: prior?.expires || now + LOGIN_WINDOW });
+  const userId = developer ? authPolicy.userIdForDeveloper(identifier) : undefined;
+  const user = developer
+    ? userId ? await getCredentialUserById(userId) : undefined
+    : await getUserByEmail(identifier);
+  const valid = await verifyPassword(input.password, user?.passwordHash);
+  if (!user || !valid || !authPolicy.permitsUser(user.id)) {
+    return c.json({ error: invalidCredentials }, 401);
   }
-  attempts.delete(email);
+  attempts.delete(identifier);
   const token = await issueSession(user.id, user.passwordHash);
-  if (!token) return c.json({ error: "Invalid email or password" }, 401);
+  if (!token) return c.json({ error: invalidCredentials }, 401);
   setCookie(c, SESSION_COOKIE, token, { ...cookieOptions, maxAge: SESSION_SECONDS });
   return c.json({ user: profile(user, user.tenant), ...(c.req.header("x-lexora-client") === "mobile" ? { token } : {}) });
+});
+
+authRoutes.use("/register", async (c, next) => {
+  if (!authPolicy.registrationEnabled) return c.json({ error: "Public registration is closed during developer preview" }, 403);
+  await next();
 });
 
 authRoutes.post("/register", zValidator("json", registerSchema), async (c) => {
@@ -106,6 +132,11 @@ authRoutes.post("/change-password", authMiddleware, zValidator("json", z.object(
 });
 
 // Mail delivery must be configured before offering public password recovery.
+authRoutes.use("/forgot-password", async (c, next) => {
+  if (!authPolicy.registrationEnabled) return c.json({ error: "Contact the Lexora administrator for developer access" }, 403);
+  await next();
+});
+
 authRoutes.post("/forgot-password", zValidator("json", z.object({ email: emailSchema })), (c) => {
   return c.json({ error: "Email recovery is unavailable. Contact your chambers administrator." }, 503);
 });

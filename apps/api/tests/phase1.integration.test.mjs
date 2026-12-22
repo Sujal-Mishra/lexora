@@ -9,6 +9,9 @@ import pg from "pg";
 
 test("persistent authentication, tenant isolation, and document workflow", async () => {
   assert.ok(process.env.DATABASE_URL, "A migrated development PostgreSQL database is required");
+  // This suite explicitly exercises the future email/password registration mode.
+  // Developer preview is tested separately and stays closed by default.
+  process.env.LEXORA_AUTH_MODE = "public";
   const uploadDirectory = await mkdtemp(path.join(tmpdir(), "lexora-integration-"));
   process.env.UPLOADS_DIR = uploadDirectory;
   const { default: app } = await import("../dist/app.js");

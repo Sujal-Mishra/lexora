@@ -9,9 +9,10 @@
     "start": "node dist/index.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "test:integration": "npm run build && node --test tests/phase1.integration.test.mjs",
+    "test:integration": "npm run build && node --test tests/phase1.integration.test.mjs tests/developer-auth.policy.test.mjs tests/developer-auth.integration.test.mjs",
     "db:push": "drizzle-kit push",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "auth:provision-developer": "tsx scripts/provision-developer.ts"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.7",
