@@ -9,10 +9,12 @@ import { SearchPage } from './pages/search';
 import { SettingsPage } from './pages/settings';
 import { PortalPage } from './pages/portal';
 import { LoginPage, RegisterPage, ForgotPasswordPage } from './pages/auth';
+import { AuthProvider } from './services/AuthContext';
 
 export const App: React.FC = () => {
   return (
     <BrowserRouter>
+      <AuthProvider>
       <Routes>
         <Route
           path="/"
@@ -82,9 +84,11 @@ export const App: React.FC = () => {
         <Route path="/auth/login" element={<LoginPage />} />
         <Route path="/auth/register" element={<RegisterPage />} />
         <Route path="/auth/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/summary" element={<ChambersLayout><SummaryPage /></ChambersLayout>} />
 
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      </AuthProvider>
     </BrowserRouter>
   );
 };

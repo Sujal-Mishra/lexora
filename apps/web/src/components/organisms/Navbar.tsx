@@ -1,208 +1,79 @@
-import React, { useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
-import scalesEmblem from '../../assets/lexis_juris_luxury_scales_emblem.png';
-import counselPortrait from '../../assets/counsel_portrait.png';
+import React, { useState } from "react";
+import { NavLink, Link, useLocation, useNavigate } from "react-router-dom";
+import { LayoutDashboard, FolderOpen, BookOpen, Search, Building2, Settings, LogOut, Menu, X, Plus, ArrowUpRight } from "lucide-react";
+import { useAuth } from "../../services/AuthContext";
+import { authApi } from "../../services/authApi";
 
-export const Navbar: React.FC = () => {
+const workspaceLinks = [
+  { label: "Overview", path: "/", icon: LayoutDashboard },
+  { label: "Documents", path: "/documents", icon: FolderOpen },
+  { label: "Intelligence briefs", path: "/summary", icon: BookOpen },
+  { label: "Search", path: "/search", icon: Search },
+];
+
+export function Navbar() {
   const location = useLocation();
   const navigate = useNavigate();
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
-  const navLinks = [
-    { label: 'Home', path: '/' },
-    { label: 'Documents', path: '/documents' },
-    { label: 'Summaries', path: '/summary/doc-2' },
-    { label: 'Search', path: '/search' },
-    { label: 'Chambers Portal', path: '/portal' },
-    { label: 'Settings', path: '/settings' },
+  const { user, setUser } = useAuth();
+  const [expanded, setExpanded] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [error, setError] = useState("");
+  const adminLinks = [
+    ...(user?.role === "admin" ? [{ label: "Chambers portal", path: "/portal", icon: Building2 }] : []),
+    { label: "Account settings", path: "/settings", icon: Settings },
   ];
-
-  const isActive = (path: string) => {
-    if (path === '/') return location.pathname === '/';
-    return location.pathname.startsWith(path);
+  const closeMenu = () => setExpanded(false);
+  const signOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    setError("");
+    try { await authApi.logout(); setUser(null); navigate("/auth/login", { replace: true }); }
+    catch { setError("Unable to sign out. Try again."); }
+    finally { setSigningOut(false); }
   };
-
+  const renderLinks = (links: typeof workspaceLinks) => links.map(({ label, path, icon: Icon }) => (
+    <NavLink key={path} to={path} end={path === "/"} onClick={closeMenu}
+      className={({ isActive }) => "lx-nav-link" + (isActive ? " is-active" : "")}
+    >
+      <Icon size={18} strokeWidth={1.6} aria-hidden="true" />
+      <span>{label}</span>
+    </NavLink>
+  ));
+  const initials = user?.name.trim().split(/\s+/).slice(0,2).map((part) => part[0]?.toUpperCase()).join("") || "L";
+  const currentSection = workspaceLinks.concat(adminLinks).filter(({path}) => path === "/" ? location.pathname === "/" : location.pathname.startsWith(path)).pop()?.label || (location.pathname === "/upload" ? "New document" : "Workspace");
   return (
     <>
-      <header className="fixed top-0 left-0 right-0 z-50 bg-surface/90 backdrop-blur-md shadow-[0_1px_8px_rgba(0,0,0,0.03)] border-b border-outline-variant/30">
-        <div className="h-16 w-full px-margin max-w-7xl mx-auto flex items-center justify-between">
-          {/* Brand Lockup */}
-          <div className="flex items-center gap-space-xl">
-            <Link to="/" className="flex items-center gap-2.5 group">
-              <img
-                src={scalesEmblem}
-                alt="Lexora Scales Insignia"
-                className="h-8 w-8 rounded object-contain shadow-sm group-hover:scale-105 transition-transform"
-              />
-              <span className="font-headline-sm text-headline-sm tracking-[0.18em] text-on-surface uppercase font-serif font-bold">
-                LEXORA
-              </span>
-            </Link>
-
-            <div className="h-4 w-px bg-outline-variant/40 hidden md:block" />
-
-            {/* Desktop Navigation */}
-            <nav className="hidden md:flex items-center gap-space-lg relative h-16">
-              {navLinks.map((link) => (
-                <Link
-                  key={link.path}
-                  to={link.path}
-                  className={`relative flex items-center h-full text-body-md transition-colors ${
-                    isActive(link.path)
-                      ? 'text-on-surface font-title-md font-semibold after:absolute after:bottom-0 after:left-0 after:right-0 after:h-[2px] after:bg-secondary'
-                      : 'text-on-surface-variant hover:text-on-surface'
-                  }`}
-                >
-                  {link.label}
-                </Link>
-              ))}
-            </nav>
-          </div>
-
-          {/* Right Utilities */}
-          <div className="flex items-center gap-space-md">
-            {/* Quick Search Bar */}
-            <button
-              type="button"
-              onClick={() => navigate('/search')}
-              className="hidden lg:flex items-center bg-surface-container-low px-space-md py-1.5 rounded-lg text-on-surface-variant text-body-sm font-body-sm gap-space-sm border border-outline-variant/30 hover:border-secondary transition-all cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-[18px] text-outline">search</span>
-              <span className="text-outline italic">Search briefs, statutes, authorities...</span>
-              <span className="font-label-sm text-label-sm uppercase bg-surface-container-high px-1.5 py-0.5 rounded text-on-surface-variant font-mono">
-                ⌘K
-              </span>
-            </button>
-
-            {/* Mobile Search Icon */}
-            <button
-              type="button"
-              onClick={() => navigate('/search')}
-              className="lg:hidden p-2 text-on-surface-variant hover:text-on-surface"
-              aria-label="Search"
-            >
-              <span className="material-symbols-outlined text-[20px]">search</span>
-            </button>
-
-            {/* Notifications */}
-            <div className="relative flex items-center justify-center w-9 h-9 rounded-full text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface cursor-pointer">
-              <span className="material-symbols-outlined text-[20px]">notifications</span>
-              <span className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-secondary" />
-            </div>
-
-            <div className="h-4 w-px bg-outline-variant/40 hidden sm:block" />
-
-            {/* Senior Counsel Profile */}
-            <Link
-              to="/settings"
-              className="flex items-center gap-space-sm pl-space-xs group"
-            >
-              <img
-                src={counselPortrait}
-                alt="Adv. V. Nariman"
-                className="w-8 h-8 rounded-full object-cover ring-1 ring-outline-variant/50 group-hover:ring-secondary transition-all"
-              />
-              <div className="hidden sm:flex flex-col text-left">
-                <span className="font-title-md text-title-md text-on-surface leading-none group-hover:text-secondary transition-colors">
-                  Adv. V. Nariman
-                </span>
-                <span className="font-label-sm text-label-sm uppercase text-secondary tracking-wider mt-0.5">
-                  Senior Counsel
-                </span>
-              </div>
-            </Link>
-
-            {/* Mobile Menu Button */}
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="md:hidden p-2 text-on-surface-variant hover:text-on-surface"
-              aria-label="Toggle Navigation"
-            >
-              <span className="material-symbols-outlined text-[22px]">
-                {mobileMenuOpen ? 'close' : 'menu'}
-              </span>
-            </button>
-          </div>
-        </div>
-
-        {/* Mobile Dropdown Menu */}
-        {mobileMenuOpen && (
-          <div className="md:hidden bg-surface border-b border-outline-variant/40 px-margin py-3 flex flex-col gap-2">
-            {navLinks.map((link) => (
-              <Link
-                key={link.path}
-                to={link.path}
-                onClick={() => setMobileMenuOpen(false)}
-                className={`py-2 px-3 rounded-lg text-sm font-medium ${
-                  isActive(link.path)
-                    ? 'bg-surface-container text-secondary font-semibold'
-                    : 'text-on-surface hover:bg-surface-container/50'
-                }`}
-              >
-                {link.label}
-              </Link>
-            ))}
-            <div className="pt-2 border-t border-outline-variant/30 flex items-center justify-between text-xs text-on-surface-variant">
-              <span>Chambers Registry • 2026</span>
-              <span className="font-mono text-secondary">VAULT 256-BIT</span>
-            </div>
-          </div>
-        )}
+      <header className="lx-mobile-header">
+        <Link to="/" className="lx-mobile-brand" onClick={closeMenu}>Lexora<span>.</span></Link>
+        <span className="lx-mobile-section">{currentSection}</span>
+        <button className="lx-icon-button" type="button" aria-label={expanded ? "Close navigation" : "Open navigation"} aria-expanded={expanded} aria-controls="lexora-sidebar" onClick={() => setExpanded(!expanded)}>{expanded ? <X size={22}/> : <Menu size={22}/>}</button>
       </header>
-
-      {/* Mobile Bottom Navigation Bar (Matches Stitch Mobile Shell) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-surface/95 backdrop-blur-lg border-t border-outline-variant/40 pb-safe">
-        <div className="h-16 px-4 flex items-center justify-around">
-          <Link
-            to="/"
-            className={`flex flex-col items-center gap-1 ${
-              isActive('/') ? 'text-secondary font-semibold' : 'text-on-surface-variant'
-            }`}
-          >
-            <span className="material-symbols-outlined text-[20px]">grid_view</span>
-            <span className="text-[10px] font-label-sm uppercase tracking-wider">Home</span>
-          </Link>
-
-          <Link
-            to="/documents"
-            className={`flex flex-col items-center gap-1 ${
-              isActive('/documents') ? 'text-secondary font-semibold' : 'text-on-surface-variant'
-            }`}
-          >
-            <span className="material-symbols-outlined text-[20px]">folder</span>
-            <span className="text-[10px] font-label-sm uppercase tracking-wider">Briefs</span>
-          </Link>
-
-          <Link
-            to="/upload"
-            className="w-11 h-11 -mt-4 rounded-full bg-secondary text-on-secondary flex items-center justify-center shadow-lg active:scale-95 transition-transform"
-            aria-label="Upload Document"
-          >
-            <span className="material-symbols-outlined text-[22px]">add</span>
-          </Link>
-
-          <Link
-            to="/portal"
-            className={`flex flex-col items-center gap-1 ${
-              isActive('/portal') ? 'text-secondary font-semibold' : 'text-on-surface-variant'
-            }`}
-          >
-            <span className="material-symbols-outlined text-[20px]">hub</span>
-            <span className="text-[10px] font-label-sm uppercase tracking-wider">Portal</span>
-          </Link>
-
-          <Link
-            to="/settings"
-            className={`flex flex-col items-center gap-1 ${
-              isActive('/settings') ? 'text-secondary font-semibold' : 'text-on-surface-variant'
-            }`}
-          >
-            <span className="material-symbols-outlined text-[20px]">account_balance</span>
-            <span className="text-[10px] font-label-sm uppercase tracking-wider">Chambers</span>
-          </Link>
+      {expanded && <button type="button" className="lx-mobile-overlay" aria-label="Close navigation" onClick={closeMenu}/>}
+      <aside id="lexora-sidebar" className={"lx-sidebar" + (expanded ? " is-open" : "")}>
+        <Link to="/" className="lx-brand" onClick={closeMenu}>
+          <strong>Lexora<span>.</span></strong>
+          <small>Legal intelligence workspace</small>
+        </Link>
+        <div className="lx-sidebar-body">
+          <Link className="lx-button lx-button-primary lx-sidebar-upload" to="/upload" onClick={closeMenu}><Plus size={17} aria-hidden="true" /> New document</Link>
+          <nav aria-label="Workspace navigation">
+            <p className="lx-nav-heading">Workspace</p>
+            {renderLinks(workspaceLinks)}
+            <p className="lx-nav-heading">Administration</p>
+            {renderLinks(adminLinks)}
+          </nav>
         </div>
-      </nav>
+        <div className="lx-sidebar-footer">
+          <Link to="/settings" className="lx-account" onClick={closeMenu}>
+            <span className="lx-avatar" aria-hidden="true">{initials}</span>
+            <span className="lx-account-text"><strong>{user?.name || "Account"}</strong><small>{user?.chamber || "Chambers"}</small></span>
+            <ArrowUpRight size={15} aria-hidden="true"/>
+          </Link>
+          <button type="button" disabled={signingOut} onClick={signOut} className="lx-signout"><LogOut size={16} aria-hidden="true"/> {signingOut ? "Signing out..." : "Sign out"}</button>
+          {error && <p className="lx-error-inline" role="alert">{error}</p>}
+        </div>
+      </aside>
+      {expanded && <nav className="lx-mobile-fallback" aria-hidden="true"/>}
     </>
   );
-};
+}
