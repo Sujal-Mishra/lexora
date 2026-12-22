@@ -1,0 +1,14 @@
+{
+  "$schema":"https://openapi.vercel.sh/vercel.json",
+  "framework":"vite",
+  "installCommand":"npm ci --prefix apps/api --workspaces=false --no-audit --no-fund && npm ci --prefix apps/web --workspaces=false --no-audit --no-fund",
+  "buildCommand":"npm --prefix apps/web run build",
+  "outputDirectory":"apps/web/dist",
+  "rewrites":[
+    {"source":"/api/:path*","destination":"/api/index?lexora_internal_path=:path*"},
+    {"source":"/:path*","destination":"/index.html"}
+  ],
+  "headers":[
+    {"source":"/(.*)","headers":[{"key":"X-Robots-Tag","value":"noindex, nofollow"},{"key":"X-Content-Type-Options","value":"nosniff"}]}
+  ]
+}

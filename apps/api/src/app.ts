@@ -9,7 +9,7 @@ import { summaryRoutes } from "./routes/summaries.js";
 import { searchRoutes } from "./routes/search.js";
 import { draftRoutes } from "./routes/drafts.js";
 import { getDbStatus } from "./db/index.js";
-import { authMiddleware, webOrigin, type AuthVariables } from "./middlewares/auth.js";
+import { authMiddleware, allowedWebOrigin, type AuthVariables } from "./middlewares/auth.js";
 
 const app = new Hono<{ Variables: AuthVariables }>();
 app.use("*", async (c, next) => {
@@ -18,7 +18,7 @@ app.use("*", async (c, next) => {
   // URLs and search terms can identify confidential legal matters.
   console.info(`Lexora API ${c.req.method} ${c.res.status} ${Date.now() - start}ms`);
 });
-app.use("*", cors({ origin: webOrigin, credentials: true, allowHeaders: ["Content-Type", "Authorization", "X-Lexora-Client"] }));
+app.use("*", cors({ origin: (origin,c) => allowedWebOrigin(origin,c.req.url) ? origin : "", credentials: true, allowHeaders: ["Content-Type", "Authorization", "X-Lexora-Client"] }));
 app.use("*", async (c, next) => {
   await next();
   c.header("Cache-Control", "no-store");

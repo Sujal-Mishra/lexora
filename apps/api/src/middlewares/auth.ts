@@ -13,6 +13,22 @@ export type AuthVariables = {
 };
 
 export const webOrigin = process.env.WEB_ORIGIN || "http://localhost:3000";
+const protectedPreviewOrigins = new Set([
+  "https://lexora.sujikadosa.cv",
+  "https://lexora-sandy.vercel.app",
+]);
+export function allowedWebOrigin(origin: string, requestUrl: string) {
+  if (process.env.LEXORA_PROTECTED_PREVIEW !== "1") return origin === webOrigin;
+  if (!protectedPreviewOrigins.has(origin)) return false;
+  try {
+    const url = new URL(requestUrl);
+    // The Vercel Web Request keeps the actual request URL; do not infer
+    // trust from Host, X-Forwarded-Host, or unrelated Vercel hostnames.
+    return !url.username && !url.password && origin === url.origin;
+  } catch {
+    return false;
+  }
+}
 
 export const authMiddleware: MiddlewareHandler<{ Variables: AuthVariables }> = async (c, next) => {
   const authorization = c.req.header("authorization");
@@ -22,7 +38,7 @@ export const authMiddleware: MiddlewareHandler<{ Variables: AuthVariables }> = a
   }
 
   const origin = c.req.header("origin");
-  if (!authorization && !["GET", "HEAD", "OPTIONS"].includes(c.req.method) && origin && origin !== webOrigin) {
+  if (!authorization && !["GET", "HEAD", "OPTIONS"].includes(c.req.method) && origin && !allowedWebOrigin(origin,c.req.url)) {
     return c.json({ error: "Origin not permitted" }, 403);
   }
 

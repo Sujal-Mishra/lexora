@@ -33,3 +33,5 @@ apps/api/uploads/
 *.traineddata
 
 .ocr-runtime/
+
+.vercel/

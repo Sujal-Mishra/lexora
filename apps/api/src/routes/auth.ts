@@ -3,7 +3,7 @@ import { deleteCookie, setCookie } from "hono/cookie";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { changePassword, deleteSession, findSession, getCredentialUserById, getUserByEmail, registerChambers } from "../db/queries.js";
-import { authMiddleware, webOrigin, type AuthVariables } from "../middlewares/auth.js";
+import { authMiddleware, allowedWebOrigin, type AuthVariables } from "../middlewares/auth.js";
 import { hashPassword, issueSession, verifyPassword, SESSION_COOKIE, SESSION_SECONDS } from "../services/authService.js";
 import { authPolicy, normalizeDeveloperName } from "../services/authPolicy.js";
 
@@ -22,7 +22,7 @@ const registerSchema = z.object({
 });
 
 const cookieOptions = {
-  path: "/", httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "Lax" as const,
+  path: "/", httpOnly: true, secure: process.env.NODE_ENV === "production" || process.env.LEXORA_PROTECTED_PREVIEW === "1", sameSite: "Lax" as const,
 };
 
 const attempts = new Map<string, { failures: number; expires: number }>();
@@ -38,7 +38,7 @@ function profile(user: { id: string; tenantId: string; fullName: string; email: 
 
 authRoutes.use("*", async (c, next) => {
   const origin = c.req.header("origin");
-  if (origin && origin !== webOrigin && c.req.method !== "GET") {
+  if (origin && !allowedWebOrigin(origin,c.req.url) && c.req.method !== "GET") {
     return c.json({ error: "Origin not permitted" }, 403);
   }
   await next();

@@ -14,14 +14,15 @@ export type AcceptedType=typeof ACCEPTED_TYPES[number];
 const extensions:Record<AcceptedType,string>={"application/pdf":"pdf","image/png":"png","image/jpeg":"jpg"};
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const UPLOADS_DIR=path.resolve(process.env.UPLOADS_DIR||"uploads");
-const requestedMode=process.env.LEXORA_STORAGE_MODE||(process.env.VERCEL?"disabled":"local");
+const hosted=Boolean(process.env.VERCEL)||process.env.LEXORA_PROTECTED_PREVIEW==="1";
+const requestedMode=hosted&&process.env.LEXORA_HOSTED_INGESTION_READY!=="1"?"disabled":process.env.LEXORA_STORAGE_MODE||(hosted?"disabled":"local");
 const mode=requestedMode==="blob"?"blob":"local";
 const token=()=>process.env.BLOB_READ_WRITE_TOKEN?.trim();
 const marker=process.env.LEXORA_BLOB_PRIVATE_MARKER||"";
 const validMarker=/^lexora-private-check\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.txt$/.test(marker);
 export const uploadConfig={
   mode:mode as "blob"|"local",
-  enabled:requestedMode==="blob"?Boolean(token())&&validMarker:requestedMode==="local"&&!process.env.VERCEL,
+  enabled:requestedMode==="blob"?Boolean(token())&&validMarker:requestedMode==="local"&&!hosted,
   maxBytes:MAX_FILE_SIZE,acceptedTypes:ACCEPTED_TYPES,
 };
 export function acceptedType(type:string):type is AcceptedType{return (ACCEPTED_TYPES as readonly string[]).includes(type);}
@@ -154,7 +155,7 @@ export function createStorageService(provider:BlobProvider={head,get,put,del,gen
         }catch(error){if(error instanceof BlobNotFoundError)return null;throw error;}
       }
       // Staging objects, foreign tenant keys, and local files in Vercel are never served.
-      if(process.env.VERCEL)return null;
+      if(hosted)return null;
       const target=localPath(tenantId,key);if(!target)return null;
       try{const stat=await fs.lstat(target);if(!stat.isFile()||stat.size>MAX_FILE_SIZE||stat.size<=0)return null;
         return {stream:Readable.toWeb(createReadStream(target)) as ReadableStream<Uint8Array>,size:stat.size};
