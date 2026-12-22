@@ -15,16 +15,46 @@ function queryCitationKeys(query:string):string[]{
   return keys.filter(key=>!keys.some(other=>other.startsWith(key+"(")));
 }
 function textArray(values:string[]):SQL {return sql`ARRAY(select jsonb_array_elements_text(${JSON.stringify(values)}::jsonb))`;}
-export function fuseRanks(channels:{lexical:Ranked[];semantic:Ranked[];exact:Ranked[]},limit:number){
-  const fused=new Map<string,{id:string;score:number;lexicalRank:number|null;semanticRank:number|null;exactRank:number|null}>();
+type RankChannels={lexical:Ranked[];semantic:Ranked[];exact:Ranked[]};
+type PassageRank={id:string;score:number;lexicalRank:number|null;semanticRank:number|null;exactRank:number|null};
+export type RankingPolicy="dense-first-v1"|"lexical-exact-v1";
+function collectRanks(channels:RankChannels):PassageRank[]{
+  const fused=new Map<string,PassageRank>();
   const add=(rows:Ranked[],key:"lexicalRank"|"semanticRank"|"exactRank",weight:number)=>{
     rows.forEach((row,i)=>{
-      const v=fused.get(row.id)||{id:row.id,score:0,lexicalRank:null,semanticRank:null,exactRank:null};v[key]=i+1;v.score+=weight/(K+i+1);fused.set(row.id,v);
+      const v=fused.get(row.id)||{id:row.id,score:0,lexicalRank:null,semanticRank:null,exactRank:null};
+      v[key]=i+1;v.score+=weight/(K+i+1);fused.set(row.id,v);
     });
   };
   add(channels.lexical,"lexicalRank",1);add(channels.semantic,"semanticRank",1);add(channels.exact,"exactRank",2);
-  // An exact, source-derived case/section occurrence is decisive for explicit citations.
-  return [...fused.values()].sort((a,b)=>Number(b.exactRank!==null)-Number(a.exactRank!==null)||b.score-a.score||(a.id<b.id?-1:a.id>b.id?1:0)).slice(0,limit);
+  return [...fused.values()];
+}
+const compareId=(a:PassageRank,b:PassageRank)=>a.id<b.id?-1:a.id>b.id?1:0;
+const rankOrMissing=(n:number|null)=>n??Number.MAX_SAFE_INTEGER;
+// Retained as an independent comparison baseline. The diagnostic score is
+// reciprocal-rank evidence, not a probability or the dense-first sort key.
+export function fuseRanks(channels:RankChannels,limit:number){
+  return collectRanks(channels).sort((a,b)=>Number(b.exactRank!==null)-Number(a.exactRank!==null)||b.score-a.score||compareId(a,b)).slice(0,limit);
+}
+export function rankPassages(channels:RankChannels,limit:number,policy:RankingPolicy){
+  if(policy==="lexical-exact-v1")return fuseRanks({...channels,semantic:[]},limit);
+  const exactStrength=new Map(channels.exact.map(row=>[row.id,row.score]));
+  return collectRanks(channels).sort((a,b)=>{
+    // Explicit typed legal identifiers override semantics. Multiple matched
+    // identifiers outrank fewer, then semantic/lexical context disambiguates.
+    const exactOrder=Number(b.exactRank!==null)-Number(a.exactRank!==null);
+    if(exactOrder)return exactOrder;
+    if(a.exactRank!==null&&b.exactRank!==null){
+      const strength=(exactStrength.get(b.id)??0)-(exactStrength.get(a.id)??0);
+      if(strength)return strength;
+    }
+    // Ordinary passages keep their cosine ordering. Keyword-only candidates
+    // follow the dense channel instead of displacing cross-language evidence.
+    // No similarity threshold or lexical quota is claimed to be calibrated.
+    return rankOrMissing(a.semanticRank)-rankOrMissing(b.semanticRank)
+      ||rankOrMissing(a.lexicalRank)-rankOrMissing(b.lexicalRank)
+      ||rankOrMissing(a.exactRank)-rankOrMissing(b.exactRank)||compareId(a,b);
+  }).slice(0,limit);
 }
 function currentScope(tenant:string,documentId?:string,withVectors=false):SQL{
   return sql`select c.id,c.tenant_id,c.document_id,c.generation,c.term_count,c.citation_keys${withVectors?sql`,c.embedding`:sql``} from retrieval_children c
@@ -69,7 +99,9 @@ export async function searchPassages(tenant:string,input:{query:string;mode?:"le
     const counts=await tx.execute<{indexed:string;pending:string;compatible:string}>(sql`
       select count(*) filter(where i.status='ready')::text as indexed,
       count(*) filter(where i.status is distinct from 'ready')::text as pending,
-      count(*) filter(where i.status='ready' and i.embedding_space=${embedder?.embeddingSpace??''})::text as compatible
+      count(*) filter(where i.status='ready' and i.embedding_space=${embedder?.embeddingSpace??''}
+        and i.model_id=${embedder?.modelId??''} and i.model_revision=${embedder?.revision??''}
+        and i.quantization=${embedder?.quantization??''} and i.counter_id=${embedder?.tokenCounter.id??''})::text as compatible
       from documents d join document_extractions e on (e.tenant_id,e.document_id)=(d.tenant_id,d.id)
       left join retrieval_indexes i on (i.tenant_id,i.document_id)=(d.tenant_id,d.id)
       where d.tenant_id=${tenant}::uuid and d.status='ready' and d.deleted_at is null
@@ -94,12 +126,16 @@ export async function searchPassages(tenant:string,input:{query:string;mode?:"le
       from active a join retrieval_indexes i on (i.tenant_id,i.document_id,i.generation)=(a.tenant_id,a.document_id,a.generation)
       where i.embedding_space=${embedder.embeddingSpace} and i.model_id=${embedder.modelId} and i.model_revision=${embedder.revision} and i.quantization=${embedder.quantization} and i.counter_id=${embedder.tokenCounter.id}
       order by a.embedding <=> ${vector}::vector, a.id asc limit ${CANDIDATES}`)).rows:[];
-    const ranks=fuseRanks({lexical,semantic,exact},limit);
+    const compatible=Number(counts.rows[0]?.compatible||0);
+    const effectiveMode=mode==="hybrid"&&compatible>0&&semantic.length>0?"hybrid":"lexical";
+    const rankingPolicy:RankingPolicy=effectiveMode==="hybrid"?"dense-first-v1":"lexical-exact-v1";
+    const ranks=rankPassages({lexical,semantic,exact},limit,rankingPolicy);
     const rows=ranks.length?(await tx.execute<PassageRow>(sql`${passageSelect(tenant)} and c.id=any(${textArray(ranks.map(r=>r.id))})`)).rows:[];
     const lookup=new Map(rows.map(row=>[row.id,row]));
     const results=ranks.map(rank=>{const row=lookup.get(rank.id);if(!row)throw new Error("INDEX_SNAPSHOT_MISMATCH");return {...verifiedPassage(row),rank};});
-    const compatible=Number(counts.rows[0]?.compatible||0);
-    return {mode:mode==="hybrid"&&compatible>0?"hybrid":"lexical",requestedMode:mode,semanticIndexedDocuments:mode==="hybrid"?compatible:0,...(mode==="hybrid"&&compatible===0?{semanticUnavailableReason:"No compatible semantic index is ready"}:{}),indexedDocuments:Number(counts.rows[0]?.indexed||0),pendingDocuments:Number(counts.rows[0]?.pending||0),results};
+    return {mode:effectiveMode,requestedMode:mode,rankingPolicy,semanticIndexedDocuments:mode==="hybrid"?compatible:0,
+      ...(mode==="hybrid"&&effectiveMode!=="hybrid"?{semanticUnavailableReason:compatible>0?"No compatible semantic passages are ready":"No compatible semantic index is ready"}:{}),
+      indexedDocuments:Number(counts.rows[0]?.indexed||0),pendingDocuments:Number(counts.rows[0]?.pending||0),results};
   },{isolationLevel:"repeatable read",accessMode:"read only"});
 }
 /** Expand a retrieved parent only via the matching live generation and exact source spans. */

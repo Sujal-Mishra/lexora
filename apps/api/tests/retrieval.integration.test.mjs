@@ -82,17 +82,25 @@ test("migrated PostgreSQL pgvector SQL, index generations and authenticated pass
       assert.equal(await runOneRetrievalIndex(embedder),"idle");
       const lexical=await searchPassages(alpha.tenantId,{query:"धारा १३८(२)",mode:"lexical"});
       assert.equal(lexical.results[0].documentId,hi);assert.equal(lexical.results[0].rank.exactRank,1);
-      assert.equal(lexical.indexedDocuments,4);
+      assert.equal(lexical.indexedDocuments,4);assert.equal(lexical.rankingPolicy,"lexical-exact-v1");
       const exact=await searchPassages(alpha.tenantId,{query:"CIV–2026–0147",mode:"hybrid"},embedder);
-      assert.equal(exact.results[0].documentId,docket);assert.equal(exact.results[0].rank.exactRank,1);
+      assert.equal(exact.results[0].documentId,docket);assert.equal(exact.results[0].rank.exactRank,1);assert.equal(exact.rankingPolicy,"dense-first-v1");
       const h=await searchPassages(alpha.tenantId,{query:"cheque bounce notice",mode:"hybrid"},embedder);
       assert.ok(h.results.some(r=>r.documentId===en));
+      assert.equal(h.rankingPolicy,"dense-first-v1");
+      assert.deepEqual(h.results.map(r=>r.rank.semanticRank),[1,2,3,4]);
       if(actualE5){assert.equal(h.mode,"hybrid");assert.equal(h.semanticIndexedDocuments,4);assert.ok(h.results.some(r=>r.rank.semanticRank!==null));
         const actualQuery=await searchPassages(alpha.tenantId,{query:"चेक अनादरण की सूचना",mode:"hybrid"},embedder);
         assert.ok([hi,en].includes(actualQuery.results[0].documentId));}
       assert.ok(h.results.some(r=>r.documentId===hi));assert.ok(h.results.every(r=>r.documentId!==foreign));
       const oldModel=await searchPassages(alpha.tenantId,{query:"cheque",mode:"hybrid"},{...embedder,embeddingSpace:"different-verified-model"});
-      assert.equal(oldModel.mode,"lexical");assert.equal(oldModel.semanticIndexedDocuments,0);assert.ok(oldModel.results.every(r=>r.rank.semanticRank===null));
+      assert.equal(oldModel.mode,"lexical");assert.equal(oldModel.rankingPolicy,"lexical-exact-v1");assert.equal(oldModel.semanticIndexedDocuments,0);assert.ok(oldModel.results.every(r=>r.rank.semanticRank===null));
+      // Do not market a matching embedding-space string as compatible if a
+      // different model revision/counter would exclude all actual vectors.
+      const wrongRevision=await searchPassages(alpha.tenantId,{query:"cheque",mode:"hybrid"},{...embedder,revision:"synthetic-incompatible-revision"});
+      assert.equal(wrongRevision.mode,"lexical");assert.equal(wrongRevision.semanticIndexedDocuments,0);
+      assert.equal(wrongRevision.rankingPolicy,"lexical-exact-v1");
+      assert.ok(wrongRevision.results.every(r=>r.rank.semanticRank===null));
       const response=await req(alpha,"/passages","POST",{query:"Section 138(1)",mode:actualE5?"hybrid":"lexical"});
       assert.equal(response.status,200);const result=await response.json();const hit=result.results[0];assert.equal(hit.documentId,en);
       assert.equal((await req(beta,"/passages/"+hit.id+"/context")).status,404);

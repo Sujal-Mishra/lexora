@@ -17,6 +17,7 @@ export interface PassageHit {
 export interface PassageResults {
   mode: RetrievalMode;
   requestedMode: RetrievalMode;
+  rankingPolicy?: "dense-first-v1" | "lexical-exact-v1";
   indexedDocuments: number;
   pendingDocuments: number;
   semanticIndexedDocuments: number;
