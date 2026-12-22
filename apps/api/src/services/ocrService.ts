@@ -1,6 +1,7 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
+import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { NativeOcrError, NativeTesseractSession, type NativeTextResult } from "./nativeTesseract.js";
 import { configuredProvider, RemoteOcrSession, REMOTE_LIMITS, type OcrProvider } from "./remoteOcr.js";
@@ -454,7 +455,12 @@ export async function processDocumentOcr(
   }
   activeDocuments++;
   try {
-    const moduleUrl = new URL(import.meta.url);
+    // Vercel traces the emitted standalone child and its native/PDF assets
+    // explicitly; never fork a bundled public handler or a request-provided path.
+    const hosted=process.env.LEXORA_PROTECTED_PREVIEW==="1"&&process.env.LEXORA_OCR_QUEUE_ENABLED==="1";
+    const hostedChild=resolve(process.cwd(),"apps/api/dist/services/ocrService.js");
+    if(hosted&&!existsSync(hostedChild))return fail("OCR_ENGINE_FAILURE","The isolated hosted OCR entrypoint is unavailable.");
+    const moduleUrl = hosted?pathToFileURL(hostedChild):new URL(import.meta.url);
     let child: ChildProcess;
     try {
       // Do not inherit application credentials or NODE_OPTIONS in the parser process.

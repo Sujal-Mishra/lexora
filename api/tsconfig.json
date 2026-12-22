@@ -7,7 +7,12 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "typeRoots": ["../apps/api/node_modules/@types"]
+    "typeRoots": [
+      "../apps/api/node_modules/@types"
+    ]
   },
-  "include": ["index.ts", "../apps/api/src/**/*.ts"]
+  "include": [
+    "*.ts",
+    "../apps/api/src/**/*.ts"
+  ]
 }
