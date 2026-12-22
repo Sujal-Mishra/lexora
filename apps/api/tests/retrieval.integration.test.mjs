@@ -70,6 +70,13 @@ test("migrated PostgreSQL pgvector SQL, index generations and authenticated pass
       const docket=await document(alpha,"Case No. CIV-2026-0147. अपीलकर्ता की याचिका में भूमि सीमा विवाद है।","Docket");
       const foreign=await document(beta,"Section 138(1). Confidential synthetic foreign marker. Cheque bounce notice.","Foreign");
       assert.equal((await req(null,"/passages","POST",{query:"cheque"})).status,401);
+      assert.equal((await req(null,"/config")).status,401);
+      assert.deepEqual(await (await req(alpha,"/config")).json(),{passageSearchEnabled:true});
+      process.env.LEXORA_RETRIEVAL_ENABLED="0";
+      assert.deepEqual(await (await req(alpha,"/config")).json(),{passageSearchEnabled:false});
+      assert.equal((await req(alpha,"/passages","POST",{query:"cheque"})).status,503);
+      assert.equal((await req(alpha,"?q=cheque")).status,200);
+      process.env.LEXORA_RETRIEVAL_ENABLED="1";
       const pending=await searchPassages(alpha.tenantId,{query:"cheque"});assert.equal(pending.pendingDocuments,4);assert.equal(pending.results.length,0);
       for(let n=0;n<5;n++)assert.equal(await runOneRetrievalIndex(embedder),"indexed");
       assert.equal(await runOneRetrievalIndex(embedder),"idle");

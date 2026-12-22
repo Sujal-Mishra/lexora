@@ -37,6 +37,7 @@ const passageQuery=z.object({
 }).strict();
 const uuid=z.string().uuid();
 function retrievalEnabled(){return process.env.LEXORA_RETRIEVAL_ENABLED==="1";}
+searchRoutes.get("/config", c => c.json({ passageSearchEnabled: retrievalEnabled() }));
 searchRoutes.post("/passages",async c=>{
   if(!retrievalEnabled())return c.json({error:"Passage search is not enabled"},503);
   const length=Number(c.req.header("content-length")||0);
