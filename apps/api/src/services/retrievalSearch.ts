@@ -3,6 +3,12 @@ import {database} from "../db/index.js";
 import {citationKeys,lexicalTerms} from "./retrievalLexical.js";
 import {assertVector,type RetrievalEmbedder} from "./retrievalIndex.js";
 import {readSourceSpans,type ChunkPage,type PageSpan} from "./legalChunker.js";
+import { E5TokenLimitError } from "./embeddingService.js";
+
+/** An unavailable model is not an invalid query or a successful lexical fallback. */
+export class SemanticQueryUnavailable extends Error {
+  constructor() { super("SEMANTIC_QUERY_UNAVAILABLE"); this.name="SemanticQueryUnavailable"; }
+}
 
 type Ranked={id:string; score:number};
 type PassageRow={id:string;documentId:string;parentId:string;title:string;text:string;spans:PageSpan[];sourceRevision:string;pageResults:ChunkPage[];parentSpans:PageSpan[];headings:unknown};
@@ -89,10 +95,16 @@ export async function searchPassages(tenant:string,input:{query:string;mode?:"le
   // Semantic operation is explicit. Inability to load a local model is never advertised as hybrid search.
   let vector:string|undefined;
   if(mode==="hybrid"){
-    if(!embedder)throw new Error("EMBEDDER_UNAVAILABLE");
-    const results=await embedder.embedQueries([query]);
-    if(results.length!==1)throw new Error("INVALID_QUERY_EMBEDDING");
-    vector=JSON.stringify(assertVector(results[0]));
+    if(!embedder)throw new SemanticQueryUnavailable();
+    try {
+      const results=await embedder.embedQueries([query]);
+      if(results.length!==1)throw new Error("INVALID_QUERY_EMBEDDING");
+      vector=JSON.stringify(assertVector(results[0]));
+    } catch(error) {
+      if(error instanceof E5TokenLimitError)throw error;
+      // Do not surface native errors or private text, or claim semantic results.
+      throw new SemanticQueryUnavailable();
+    }
   }
   return database().transaction(async tx=>{
     const base=currentScope(tenant,documentId);

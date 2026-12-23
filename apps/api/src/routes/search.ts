@@ -22,7 +22,7 @@ searchRoutes.get("/", async (c) => {
 // Passage search is a separate, explicit API; the existing document listing contract is unchanged.
 import { z } from "zod";
 import { requireCounsel } from "../middlewares/auth.js";
-import { expandPassage, searchPassages } from "../services/retrievalSearch.js";
+import { expandPassage, searchPassages, SemanticQueryUnavailable } from "../services/retrievalSearch.js";
 import { requestReindex,type RetrievalEmbedder } from "../services/retrievalIndex.js";
 import { getLocalRetrievalEmbedder } from "../services/retrievalEmbeddingRuntime.js";
 import { E5TokenLimitError } from "../services/embeddingService.js";
@@ -58,7 +58,11 @@ searchRoutes.post("/passages",async c=>{
   let model=retrievalEmbedder;
   if(parsed.data.mode==="hybrid"&&!model){try{model=await getLocalRetrievalEmbedder();}catch{return c.json({error:"Local semantic model unavailable"},503);}}
   try{return c.json(await searchPassages(c.get("tenantId"),parsed.data,model));}
-  catch(error){if(error instanceof RangeError||error instanceof E5TokenLimitError)return c.json({error:"Invalid or too long query"},400);throw error;}
+  catch(error){
+    if(error instanceof SemanticQueryUnavailable)return c.json({error:"Local semantic model unavailable"},503);
+    if(error instanceof RangeError||error instanceof E5TokenLimitError)return c.json({error:"Invalid or too long query"},400);
+    throw error;
+  }
 });
 searchRoutes.get("/passages/:id/context",async c=>{
   if(!retrievalEnabled())return c.json({error:"Passage search is not enabled"},503);

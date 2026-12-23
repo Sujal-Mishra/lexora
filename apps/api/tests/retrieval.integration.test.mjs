@@ -101,6 +101,25 @@ test("migrated PostgreSQL pgvector SQL, index generations and authenticated pass
       assert.equal(wrongRevision.mode,"lexical");assert.equal(wrongRevision.semanticIndexedDocuments,0);
       assert.equal(wrongRevision.rankingPolicy,"lexical-exact-v1");
       assert.ok(wrongRevision.results.every(r=>r.rank.semanticRank===null));
+      // Native runtime failures and malformed vectors are unavailable, not bad queries.
+      // No native diagnostic or private query is returned, and keyword mode still works.
+      const {E5TokenLimitError}=await import("../dist/services/embeddingService.js");
+      try {
+        for(const embedQueries of [
+          async()=>{throw new Error("native-private-diagnostic")},
+          async()=>[[1]],
+          async()=>[],
+        ]){
+          configureRetrievalEmbedder({...embedder,embedQueries});
+          const unavailable=await req(alpha,"/passages","POST",{query:"cheque",mode:"hybrid"});
+          assert.equal(unavailable.status,503);
+          assert.deepEqual(await unavailable.json(),{error:"Local semantic model unavailable"});
+          assert.equal((await req(alpha,"/passages","POST",{query:"cheque",mode:"lexical"})).status,200);
+        }
+        configureRetrievalEmbedder({...embedder,embedQueries:async()=>{throw new E5TokenLimitError(385)}});
+        const tooLong=await req(alpha,"/passages","POST",{query:"cheque",mode:"hybrid"});
+        assert.equal(tooLong.status,400);
+      } finally { configureRetrievalEmbedder(embedder); }
       const response=await req(alpha,"/passages","POST",{query:"Section 138(1)",mode:actualE5?"hybrid":"lexical"});
       assert.equal(response.status,200);const result=await response.json();const hit=result.results[0];assert.equal(hit.documentId,en);
       assert.equal((await req(beta,"/passages/"+hit.id+"/context")).status,404);
