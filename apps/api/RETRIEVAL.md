@@ -21,6 +21,25 @@ All routes require the existing server-maintained session. The tenant is obtaine
 
 The combined branch provides a lazy, singleton, hash-verified local int8 E5 model for hybrid queries; lexical queries never require model initialization. Set the server-controlled absolute E5_ASSETS_DIR only after provisioning pinned assets. There is no default model loading, production deploy, scheduler, remote service or live migration. Run `npm run build && npm run retrieval:index-one` in a separately supervised one-job process with an OS/container 150-second hard timeout. The worker exits after one attempt; an approved scheduler/wake integration must be added separately before production use. A unit fixture adapter only verifies SQL; the optional real model integration is separate.
 
+## Release preflight (offline, no database access)
+
+Before enabling the feature, provision the pinned quantized model and tokenizer from
+[the E5 guide](../../docs/E5_EMBEDDING.md) outside the public output directory. Run
+`npm run build` then `E5_ASSETS_DIR=/absolute/private/e5-assets npm run retrieval:preflight`
+on the target CPU host with an external hard timeout. The probe loads the actual
+hash-verified native runtime, runs two fixed synthetic English/Hindi passages and
+queries, checks normalized 384-dimensional vectors and distinct query/passage
+framing, then releases the model. Missing/corrupt assets or failed inference return
+nonzero without logging input, credentials or paths. No database or feature flag
+is needed for this probe.
+
+A passing probe does **not** enable search or prove hosted indexing: separately
+review migration 0005, verify worker scheduling/lease recovery against a disposable
+database, confirm that indexed rows become searchable and verify tenant boundaries
+through the web API. Keep the production flag off until both worker and query host
+are ready. If semantic inference is temporarily unavailable, the web API returns
+503 and the UI can explicitly retry the same query in exact-word mode.
+
 ## Test
 
 `npm ci --workspaces=false` then `npm run test:retrieval` runs against an ephemeral PostgreSQL WASM database with real pgvector 0.8.7 and migrations 0000–0005 over the PostgreSQL wire protocol, using only synthetic English/Hindi/case fixtures. It exercises true cosine/BM25, citation normalization, separate tenants, authentication, staff reindex denial, stale index worker, failed embedding retry, soft delete, idempotency, and corrupted evidence rejection. No live DATABASE_URL used. For actual pinned local int8 integration run `LEXORA_TEST_REAL_E5=1 E5_ASSETS_DIR=/absolute/approved/assets npm run test:retrieval`; a missing or corrupt artifact fails rather than silently using the fixture. WASM multiplexes connections rather than testing independent native PostgreSQL backend sessions; production-scale multi-worker lock races, index performance and hosted deployment remain additional evidence requirements.
