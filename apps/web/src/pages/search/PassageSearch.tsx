@@ -80,6 +80,7 @@ export function PassageSearch() {
   const [scopeFailed, setScopeFailed] = useState(false);
   const [state, setState] = useState<SearchState>("idle");
   const [error, setError] = useState("");
+  const [canRetryExact, setCanRetryExact] = useState(false);
   const [result, setResult] = useState<PassageResults>();
   const request = useRef<AbortController>();
   useEffect(() => {
@@ -90,23 +91,25 @@ export function PassageSearch() {
     return () => { abort.abort(); request.current?.abort(); };
   }, []);
   function clearResults() {
-    request.current?.abort(); setResult(undefined); setError(""); setState("idle");
+    request.current?.abort(); setResult(undefined); setError(""); setCanRetryExact(false); setState("idle");
   }
-  async function search(event?: FormEvent) {
+  async function search(event?: FormEvent, requestedMode: RetrievalMode = mode) {
     event?.preventDefault();
     const submitted = query.trim();
     if (!submitted || submitted.length > 1000) return;
     request.current?.abort();
     const abort = new AbortController(); request.current = abort;
-    setResult(undefined); setState("loading"); setError("");
+    setMode(requestedMode); setResult(undefined); setState("loading"); setError(""); setCanRetryExact(false);
     try {
-      const value = await retrievalApi.search(submitted, mode, documentId, abort.signal);
+      const value = await retrievalApi.search(submitted, requestedMode, documentId, abort.signal);
       if (!abort.signal.aborted) { setResult(value); setState("ready"); }
     } catch (failure) {
       if (abort.signal.aborted) return;
       const status = failure instanceof ApiError ? failure.status : 0;
+      setCanRetryExact(status === 503 && requestedMode === "hybrid" &&
+        failure instanceof ApiError && failure.message === "Local semantic model unavailable");
       setError(status === 503
-        ? mode === "hybrid" ? "Meaning-based search is unavailable. Choose Exact words to try keyword passage search." : "Passage search is temporarily unavailable. Try Documents search."
+        ? requestedMode === "hybrid" ? "Meaning-based search is unavailable. Choose Exact words to try keyword passage search." : "Passage search is temporarily unavailable. Try Documents search."
         : status === 400 ? "Try a shorter or more specific phrase or legal identifier." : "The search could not be completed. Please try again.");
       setState("error");
     }
@@ -129,7 +132,10 @@ export function PassageSearch() {
     </section>
     {state === "idle" && <EditorialState type="empty" title="Begin with a question or citation." description="Search results will show the exact extracted wording and its original page references."/>}
     {state === "loading" && <EditorialState type="loading" title="Searching your indexed documents." description="Meaning-based search may take a moment on a cold model."/>}
-    {state === "error" && <EditorialState type="error" title="Search could not be completed" description={error} action={<button className="lx-button" onClick={() => search()}>Try again</button>}/>}
+    {state === "error" && <EditorialState type="error" title="Search could not be completed" description={error} action={<div className="lx-form-actions">
+      {canRetryExact && <button className="lx-button lx-button-primary" type="button" onClick={() => search(undefined, "lexical")}>Search exact words instead</button>}
+      <button className="lx-button" type="button" onClick={() => search()}>Try again</button>
+    </div>}/>}
     {state === "ready" && result && <section aria-label="Matching passages" className="lx-passage-results">
       <div className="lx-passage-results-head" role="status">
         <div><h2>{result.results.length} matching {result.results.length === 1 ? "passage" : "passages"}</h2><span>{result.mode === "hybrid" ? "Meaning + words" : "Exact words"} · {result.indexedDocuments} indexed {result.indexedDocuments === 1 ? "document" : "documents"}</span></div>

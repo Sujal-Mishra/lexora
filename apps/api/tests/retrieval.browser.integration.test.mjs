@@ -114,7 +114,17 @@ test("authenticated private passage search, exact context, fallback, keyword reg
     await page.getByRole("textbox",{name:"Search private document passages"}).fill("धारा १३८(१)");
     await page.getByRole("button",{name:"Search passages",exact:true}).click();
     await page.getByText("Meaning-based index unavailable for this scope.",{exact:false}).waitFor();
+    configureRetrievalEmbedder({...model,embedQueries:async()=>{throw new Error("synthetic unavailable model")}});
+    const queryBeforeFailure=await page.getByRole("textbox",{name:"Search private document passages"}).inputValue();
+    await page.getByRole("button",{name:"Search passages",exact:true}).click();
+    await page.getByRole("button",{name:"Search exact words instead"}).click();
+    await page.getByRole("heading",{name:/matching passage/}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Exact words",exact:true}).getAttribute("aria-pressed"),"true");
+    assert.equal(await page.getByRole("textbox",{name:"Search private document passages"}).inputValue(),queryBeforeFailure);
+    assert.equal(await page.getByLabel("Limit search to a document").inputValue(),hindi);
+    await page.getByRole("link",{name:"Synthetic Hindi receipt",exact:true}).waitFor();
     configureRetrievalEmbedder(model);
+    await page.getByRole("button",{name:"Meaning + words",exact:true}).click();
     process.env.LEXORA_RETRIEVAL_ENABLED="0";
     await page.getByRole("button",{name:"Search passages",exact:true}).click();
     await page.getByRole("alert").getByText("Search could not be completed").waitFor();
