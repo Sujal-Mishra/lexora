@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { extractFacts, topicLabel, type AmountFact, type CaseFacts, type DateFact, type FactDocument, type Sentence, type SourceRef, type Topic } from "./caseFacts.js";
+import { extractFacts, findAmounts, findDates, topicLabel, type AmountFact, type CaseFacts, type DateFact, type FactDocument, type Sentence, type SourceRef, type Topic } from "./caseFacts.js";
 
 /** Builds the timeline and the list of possible conflicts for one matter. Findings are prompts to check, not conclusions. */
 export interface TimelineEvent { id: string; date: string; precision: "day" | "month"; label: string; people: string[]; sources: SourceRef[] }
@@ -99,7 +99,8 @@ const ROLE = /^(?:appellant|respondent|petitioner|complainant|accused|plaintiff|
 /** "Notice sent on" and "notice received on" are different events with different dates. */
 const ACTIONS: ReadonlyArray<[string, RegExp]> = [
   ["made", /\b(?:dated|executed|issued|sent|signed|entered|drawn|registered|lodged)\b/gi],
-  ["received", /\b(?:received|served|receipt)\b/gi], ["answered", /\brepl(?:y|ied)\b/gi],
+  ["received", /\b(?:received|served|receipt)\b(?: (?:by|on|from) [\w./ ]{0,90}? on)?/gi], ["planned", /\b(?:scheduled|proposed|fixed|listed)\b/gi],
+  ["visited", /\b(?:conducted|inspected|visited|carried out|held)\b/gi], ["granted", /\b(?:granted|approved|sanctioned|allowed)\b/gi], ["answered", /\brepl(?:y|ied)\b/gi],
   ["presented", /\b(?:presented|deposited|encashed)\b/gi], ["expired", /\b(?:expir\w+|valid (?:till|until|upto)|ends?)\b/gi],
 ];
 function action(fact: DateFact): string | undefined {
@@ -187,8 +188,8 @@ const row = (sentence: Sentence) => sentence.plain.length <= 160 ? /^\s*(\d{1,3}
 const differentRows = (a: Sentence, b: Sentence) => { const left = row(a), right = row(b); return !!left && !!right && left !== right; };
 
 /** "The contents of paragraph 7 are denied" answers a pleading without saying what is denied; tables are not statements. */
-const NOT_A_STATEMENT = /\b(?:contents?|contentions?|averments?|allegations?|submissions?)\b.{0,60}\b(?:paras?|paragraphs?|raised|made)\b|\bpara(?:graph)?s? ?(?:no|nos)?\.? ?\d|\|.*\||\bs\.? ?no\b.*\bparameters?\b|^\W*(?:verified|solemnly affirmed|sworn)\b|\btrue and correct\b|\bconcealed\b.{0,20}$|\b(?:not|nor) (?:relate|pertain|concern|applicable)|\bif (?:you |they |it |he |she )?fail/i;
-const DENIAL = /\b(?:not(?! ?ed\b)|never|nor|neither|denie[sd]|deny|denying|failed to|refused)\b|n't\b|\b(?:marked|ticked)(?: as)? ?["“']?no\b|नहीं/i;
+const NOT_A_STATEMENT = /\b(?:has|have|had) alleged\b|\bargument of the\b|\b(?:contents?|contentions?|averments?|allegations?|submissions?)\b.{0,60}\b(?:paras?|paragraphs?|raised|made)\b|\bpara(?:graph)?s? ?(?:no|nos)?\.? ?\d|\|.*\||\bs\.? ?no\b.*\bparameters?\b|^\W*(?:verified|solemnly affirmed|sworn)\b|\btrue and correct\b|\bconcealed\b.{0,20}$|\b(?:not|nor) (?:relate|pertain|concern|applicable)|\bif (?:you |they |it |he |she )?fail/i;
+const DENIAL = /\b(?:not(?! ?ed\b)|cannot|prohibited|never|nor|neither|denie[sd]|deny|denying|failed to|refused)\b|n't\b|\b(?:marked|ticked)(?: as)? ?["“']?no\b|नहीं/i;
 /** "no notice", but not "Letter No. 12", "S.No" or "LEGAL ACTION No, MPCB". */
 const NO = /(?<![.\w])[Nn]o (?=\p{Ll}{3})|^\W*(?:\d{1,3}[.)] ?)?No (?=\p{Lu}\p{Ll}{3})/u;
 const negationAt = (plain: string) => { const at = [DENIAL.exec(plain)?.index, NO.exec(plain)?.index].filter(index => index !== undefined); return at.length ? Math.min(...at) : -1; };
@@ -230,6 +231,7 @@ function statementConflicts(facts: readonly CaseFacts[], similarity: Similarity)
     [{ value: "States", sources: says.map(ref) }, { value: "Denies", sources: denies.map(ref) }]));
 }
 
+const INSIDE = "Dates inside one record";
 /** A date used once that is one slip from a date the same record repeats, in a similar passage. */
 function insideOneRecord(item: CaseFacts, similarity: Similarity): Conflict[] {
   const byIso = new Map<string, DateFact[]>();
@@ -248,9 +250,26 @@ function insideOneRecord(item: CaseFacts, similarity: Similarity): Conflict[] {
       if (match) pairs.push({ a: match, b: odd, strong: false });
     }
   }
-  return group(pairs, fact => formatDate(fact.iso), { kind: "date", label: "Dates inside one record", note: "This record uses one date repeatedly and a nearly identical date once in a similar passage." })
+  return group(pairs, fact => formatDate(fact.iso), { kind: "date", label: INSIDE, note: "This record uses one date repeatedly and a nearly identical date once in a similar passage." })
     // Three or more such dates are a list of hearings or payments, not a slip.
     .filter(conflict => conflict.sides.length === 2);
+}
+
+/** How alike the words beside the differing values are, 0 to 1. */
+function closest(conflict: Conflict, similarity: Similarity): number {
+  if (conflict.kind !== "date" && conflict.kind !== "amount") return 0.5;
+  const beside = (source: SourceRef) => {
+    const plain = source.quote.replace(/\s+/g, " "), values = conflict.kind === "date" ? findDates(plain) : findAmounts(plain);
+    return (value: string) => values.filter(item => ("iso" in item ? formatDate(item.iso) : formatRupees(item.rupees)) === value).map(item => plain.slice(Math.max(0, item.at - 70), item.at) + " " + plain.slice(item.end, item.end + 40));
+  };
+  let best = 0;
+  conflict.sides.forEach((side, index) => conflict.sides.slice(index + 1).forEach(other => {
+    for (const a of side.sources.slice(0, 5).flatMap(source => beside(source)(side.value))) for (const b of other.sources.slice(0, 5).flatMap(source => beside(source)(other.value))) {
+      const { both, shared } = similarity.compare(a, b);
+      if (shared >= 2) best = Math.max(best, both);
+    }
+  }));
+  return best;
 }
 
 export function findConflicts(facts: readonly CaseFacts[]): Conflict[] {
@@ -318,7 +337,9 @@ export function findConflicts(facts: readonly CaseFacts[]): Conflict[] {
       { kind: "reference", label: kind, note: "These numbers differ by one character or a swapped pair, which is often a typing or scanning error." }));
   }
   conflicts.push(...statementConflicts(facts, similarity));
-  return conflicts.sort((a, b) => Number(b.strength === "strong") - Number(a.strength === "strong"));
+  // Two versions of one fact use the same words right beside it: list those first.
+  const closeness = new Map(conflicts.map(item => [item, closest(item, similarity)]));
+  return conflicts.sort((a, b) => Number(b.strength === "strong") - Number(a.strength === "strong") || closeness.get(b)! - closeness.get(a)!);
 }
 
 export function analyseMatter(documents: readonly FactDocument[]) {

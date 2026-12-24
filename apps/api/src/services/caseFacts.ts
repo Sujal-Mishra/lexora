@@ -136,12 +136,16 @@ const DATE_PATTERNS: ReadonlyArray<[RegExp, (m: RegExpMatchArray) => [number, nu
   [new RegExp(`${EDGE}${MONTH}\\s+${DAY}\\s*,?\\s+(\\d{4})${TAIL}`, "giu"), m => [+m[3], monthNumber(m[1]), +m[2]]],
   [new RegExp(`${EDGE}${MONTH}[\\s,]+(\\d{4})${TAIL}`, "giu"), m => [+m[2], monthNumber(m[1]), 0]],
 ];
+/** "dated 3 1.08.2020", "on 0 5.01.2017": a day split by the scan. Only after a word that leads into a date, so row numbers stay out. */
+const SPLIT_DAY = /\b(?:dated?|dt|dtd|on|of|the|upto|till|until|from|w\.?e\.?f)\b[.:]*\s+([0-3])\s$/i;
 export function findDates(plain: string): Array<{ iso: string; precision: "day" | "month"; at: number; end: number }> {
   const found: Array<{ iso: string; precision: "day" | "month"; at: number; end: number }> = [];
   const thisYear = new Date().getFullYear();
   for (const [pattern, read] of DATE_PATTERNS) for (const match of plain.matchAll(pattern)) {
     let [year, month, day] = read(match);
-    const at = match.index, end = at + match[0].length;
+    let at = match.index;
+    const end = at + match[0].length, split = /^\d(?!\d)/.test(match[0]) && SPLIT_DAY.exec(plain.slice(Math.max(0, at - 24), at));
+    if (split && Number(split[1] + day) >= 1 && Number(split[1] + day) <= 31) { day = Number(split[1] + day); at -= 2; }
     if (found.some(other => at < other.end && end > other.at)) continue;
     if (year < 100) year += year + 2000 > thisYear + 5 ? 1900 : 2000;
     if (year < 1850 || year > thisYear + 20 || month < 1 || month > 12) continue;
@@ -225,7 +229,7 @@ export function extractFacts(document: FactDocument): CaseFacts {
     ])].slice(0, 6);
     for (const date of findDates(whole.plain)) {
       const { sentence, at, end } = around(date.at, date.end);
-      facts.dates.push({ iso: date.iso, precision: date.precision, raw: sentence.quote.slice(at, end), at, topic: isOwnDate(clean.slice(Math.max(0, span.start + date.at - 60), span.start + date.at), whole.quote.slice(date.at, date.end), cleanPlain.slice(span.start + date.end, span.start + date.end + 20)) ? "own" : DOCUMENT_DATE.test(sentence.plain) || SIGNED.test(whole.plain.slice(0, date.at)) ? "document" : nearestTopic(sentence.plain, at, end, DATE_TOPICS), sentence, people: people(sentence.plain) });
+      facts.dates.push({ iso: date.iso, precision: date.precision, raw: sentence.quote.slice(at, end), at, topic: isOwnDate(clean.slice(Math.max(0, span.start + date.at - 60), span.start + date.at), whole.quote.slice(date.at, date.end), cleanPlain.slice(span.start + date.end, span.start + date.end + 20)) ? "own" : DOCUMENT_DATE.test(sentence.plain) || SIGNED.test(whole.plain.slice(0, date.at)) || /^.{0,160}\bsolemnly (?:affirm|declare|state)/i.test(whole.plain.slice(date.end)) ? "document" : nearestTopic(sentence.plain, at, end, DATE_TOPICS), sentence, people: people(sentence.plain) });
     }
     for (const amount of findAmounts(whole.plain)) {
       const { sentence, at, end } = around(amount.at, amount.end);

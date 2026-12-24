@@ -176,3 +176,19 @@ test("table rows, stock lines and conditions are not findings, and a year split 
   const list = "4. Rajpura sewage plant DLG 10 April, 2026 complying.\n5. Rajpura sewage plant DLG 10 April, 2026 complying.\n9. Patiala sewage plant DLG 15 April, 2026 complying.";
   assert.deepEqual(conflicts(doc("a", list)), []);
 });
+test("a day split by a scan is read whole, a row number is not joined, and different actions are not one date", () => {
+  const read = text => findDates(text).map(date => date.iso);
+  assert.deepEqual(read("notification dated 3 1.08.2020 and the plan sanctioned on 0 5 .01.2017"), ["2020-08-31", "2017-01-05"]);
+  assert.deepEqual(read("S.O. 141(E), dated the 1 5 th January, 2016"), ["2016-01-15"]);
+  assert.deepEqual(read("3 1.08.2020 Reply filed"), ["2020-08-01"]);
+  assert.deepEqual(read("dated 3 5.08.2020"), ["2020-08-05"]);
+  assert.deepEqual(conflicts(doc("a", "The site inspection was originally scheduled for 05.08.2025 at the Morjim beach site.\nThe site inspection was conducted on 04.08.2025 at the Morjim beach site.\nThe site inspection conducted on 04.08.2025 at the Morjim beach site found sand excavation.")), []);
+});
+test("two versions of one fact are listed before two events that only share a topic", () => {
+  const found = conflicts(doc("a", "The complaint letter to the municipal ward office about noise was dated 12.03.2023.\nAll other conditions of the earlier consent dated 29.05.2016 remain unchanged."), doc("b", "A reply letter about noise reached the municipal engineer dated 13.03.2023.\nAll other conditions of the earlier consent dated 29.05.2018 remain unchanged."));
+  assert.equal(found.length, 2);
+  assert.deepEqual(found[0].sides.map(side => side.value).sort(), ["29 May 2016", "29 May 2018"]);
+});
+test("cannot is a denial", () => {
+  assert.deepEqual(conflicts(doc("a", "The water quality findings are unreliable and cannot be accepted as a true assessment of the wetland."), doc("b", "The water quality findings do not reflect a true assessment of the wetland and cannot be accepted.")), []);
+});
