@@ -29,12 +29,17 @@ export const OCR_LIMITS = Object.freeze({
   /** Whole document. Only pages that must be recognised from an image count towards ocrPages. */
   pages: 300,
   ocrPages: 60,
+  /** Long-running workers can take a whole scanned paper book; hosted functions cannot. */
+  longOcrPages: 300,
   pixels: 12_000_000,
   maxDimension: 8000,
   maxPdfDimension: 20_000,
   perPageText: 250_000,
   totalText: 1_000_000,
   timeoutMs: 120_000,
+  longTimeoutMs: 1_200_000,
+  /** Long-running workers read this many pages at once with one thread each: twice as fast as one page with four. */
+  parallelPages: 4,
   concurrentDocuments: 2,
 });
 
@@ -64,6 +69,9 @@ export interface ExtractedLegalMetadata {
   executiveSummary: string;
   modelUsed: string;
 }
+
+/** Ends the warning for a page that was given up on, so a case can say it was not included. */
+export const UNREAD_PAGE = " took too long to recognise and was not read.";
 
 type Format = "pdf" | "png" | "jpeg";
 type Progress = (percent: number, message: string) => void;
@@ -277,18 +285,22 @@ function remoteRaster(canvas:import("@napi-rs/canvas").Canvas):Buffer {
   }
   return fail("OCR_TOO_LARGE","Raster page exceeds the remote OCR byte limit.");
 }
-async function runExtraction(buffer: Buffer, format: Format, report: Progress, provider:OcrProvider): Promise<ExtractedLegalMetadata> {
+async function runExtraction(buffer: Buffer, format: Format, report: Progress, provider:OcrProvider, long = false): Promise<ExtractedLegalMetadata> {
+  const started = Date.now(), scanLimit = long ? OCR_LIMITS.longOcrPages : OCR_LIMITS.ocrPages;
+  // One slow page must not lose the document, but running out of time for the whole document still fails.
+  const slowPage = (error: unknown) => error instanceof OcrProcessingError && error.code === "OCR_TIMEOUT"
+    && Date.now() - started < (long ? OCR_LIMITS.longTimeoutMs : OCR_LIMITS.timeoutMs) - 15_000;
   const pages: OcrPageResult[] = [];
   const warnings: string[] = [];
   let activePage = 1;
-  let pageCount = 1, recognised = 0;
-  async function recognize(data: Buffer): Promise<OcrPageResult> {
-    report(15 + Math.floor(65 * (activePage - 1) / pageCount), "Recognizing page " + activePage + " of " + pageCount + (provider==="remote"?" with hosted OCR.":" locally."));
+  let pageCount = 1, recognised = 0, finished = 0;
+  async function recognize(data: Buffer, page = activePage): Promise<OcrPageResult> {
+    report(15 + Math.floor(65 * Math.min(finished, page - 1) / pageCount), "Recognizing page " + page + " of " + pageCount + (provider==="remote"?" with hosted OCR.":" locally."));
     const native = await requestNativeOcr(data);
     const text = limitPageText(cleanText(native.text));
     return useful(text)
-      ? { page: activePage, source: "ocr", confidence: native.confidence, text }
-      : { page: activePage, source: "empty", confidence: null, text: "" };
+      ? { page, source: "ocr", confidence: native.confidence, text }
+      : { page, source: "empty", confidence: null, text: "" };
   }
   {
     report(10, "Opening document locally.");
@@ -324,8 +336,12 @@ async function runExtraction(buffer: Buffer, format: Format, report: Progress, p
         if (pageCount > OCR_LIMITS.pages) fail("OCR_TOO_MANY_PAGES", "The PDF exceeds the 300-page limit.");
         const imageOps = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject,
           OPS.paintImageXObjectRepeat, OPS.paintInlineImageXObjectGroup, OPS.paintImageMaskXObject]);
+        // Pages are recognised side by side but always stored in page order.
+        const slots: OcrPageResult[] = [], reading = new Set<Promise<void>>(), window = long ? OCR_LIMITS.parallelPages : 1;
+        let broken: { error: unknown } | undefined;
         for (activePage = 1; activePage <= pageCount; activePage++) {
-          report(15 + Math.floor(65 * (activePage - 1) / pageCount), "Extracting page " + activePage + " of " + pageCount + ".");
+          if (broken) throw broken.error;
+          report(15 + Math.floor(65 * finished / pageCount), "Extracting page " + activePage + " of " + pageCount + ".");
           const page = await document.getPage(activePage);
           try {
             const text = await pageText(page);
@@ -335,10 +351,11 @@ async function runExtraction(buffer: Buffer, format: Format, report: Progress, p
             const fault = textFault(text);
             const shouldOcr = Boolean(fault) || !useful(text) || (!enoughNative && (await page.getOperatorList()).fnArray.some((op) => imageOps.has(op)));
             if (!shouldOcr) {
-              pushPage(pages, { page: activePage, source: "text-layer", text, confidence: null });
+              slots[activePage - 1] = { page: activePage, source: "text-layer", text, confidence: null };
+              finished++;
               continue;
             }
-            if (++recognised > OCR_LIMITS.ocrPages) fail("OCR_TOO_MANY_PAGES", "The PDF has more than 60 scanned or unreadable pages. Split it and upload the parts.");
+            if (++recognised > scanLimit) fail("OCR_TOO_MANY_PAGES", "The PDF has more than " + scanLimit + " scanned or unreadable pages. Split it and upload the parts.");
             const base = page.getViewport({ scale: 1 });
             if (!Number.isFinite(base.width) || !Number.isFinite(base.height) || base.width <= 0 || base.height <= 0 ||
                 base.width > OCR_LIMITS.maxPdfDimension || base.height > OCR_LIMITS.maxPdfDimension) {
@@ -351,28 +368,48 @@ async function runExtraction(buffer: Buffer, format: Format, report: Progress, p
             const width = Math.ceil(viewport.width);
             const height = Math.ceil(viewport.height);
             checkDimensions(width, height);
-            const canvas = createCanvas(width, height);
+            const canvas = createCanvas(width, height), number = activePage;
+            // Release native canvas backing allocation as soon as the page is recognised.
+            const release = () => { canvas.width = 1; canvas.height = 1; };
             try {
               const ctx = canvas.getContext("2d");
               await page.render({ canvas: canvas as unknown as HTMLCanvasElement,
                 canvasContext: ctx as unknown as CanvasRenderingContext2D, viewport,
                 annotationMode: AnnotationMode.DISABLE, background: "white" }).promise;
-              const extracted = await recognize(provider==="remote"?remoteRaster(canvas):canvas.toBuffer("image/png"));
-              if (extracted.source === "empty" && useful(text) && !fault) {
-                warnings.push("OCR returned no readable text on page " + activePage + "; the available native text was retained.");
-                pushPage(pages, { page: activePage, source: "text-layer", text, confidence: null });
-              } else {
-                if (extracted.source === "empty") warnings.push("Page " + activePage + " contained no readable text.");
-                if (fault) warnings.push("Page " + activePage + " had an unreadable text layer and was read from its image.");
-                pushPage(pages, extracted);
+            } catch (error) { release(); throw error; }
+            const encode = (source: typeof canvas) => provider==="remote"?remoteRaster(source):source.toBuffer("image/png");
+            const read = async (): Promise<OcrPageResult> => {
+              let extracted: OcrPageResult;
+              try { extracted = await recognize(encode(canvas), number); }
+              catch (error) {
+                if (!slowPage(error)) throw error;
+                const small = createCanvas(Math.ceil(width / 2), Math.ceil(height / 2));
+                try {
+                  small.getContext("2d").drawImage(canvas, 0, 0, small.width, small.height);
+                  extracted = await recognize(encode(small), number);
+                } catch (again) {
+                  if (!slowPage(again)) throw again;
+                  warnings.push("Page " + number + UNREAD_PAGE);
+                  return { page: number, source: "empty", text: "", confidence: null };
+                } finally { small.width = 1; small.height = 1; }
               }
-            } finally {
-              // Release native canvas backing allocation before the next page.
-              canvas.width = 1;
-              canvas.height = 1;
-            }
+              if (extracted.source === "empty" && useful(text) && !fault) {
+                warnings.push("OCR returned no readable text on page " + number + "; the available native text was retained.");
+                return { page: number, source: "text-layer", text, confidence: null };
+              }
+              if (extracted.source === "empty") warnings.push("Page " + number + " contained no readable text.");
+              if (fault) warnings.push("Page " + number + " had an unreadable text layer and was read from its image.");
+              return extracted;
+            };
+            const work: Promise<void> = read().then(result => { slots[number - 1] = result; finished++; }, (error: unknown) => { broken ??= { error }; })
+              .finally(() => { release(); reading.delete(work); });
+            reading.add(work);
+            if (reading.size >= window) await Promise.race(reading);
           } finally { page.cleanup(); }
         }
+        await Promise.all(reading);
+        if (broken) throw broken.error;
+        for (const result of slots) pushPage(pages, result);
       } catch (error) {
         if (error instanceof OcrProcessingError) throw error;
         if (error && typeof error === "object" && "name" in error && error.name === "PasswordException") {
@@ -410,7 +447,7 @@ type ChildMessage =
   | { kind: "error"; code: OcrFailureCode; message: string }
   | { kind: "native-request"; requestId: number; buffer: Buffer };
 
-type ChildJob = { kind: "job"; format: Format; buffer: Buffer; provider:OcrProvider };
+type ChildJob = { kind: "job"; format: Format; buffer: Buffer; provider:OcrProvider; long: boolean };
 type NativeResponse =
   | { kind: "native-result"; requestId: number; result: NativeTextResult }
   | { kind: "native-error"; requestId: number; code: OcrFailureCode; message: string };
@@ -465,6 +502,8 @@ export async function processDocumentOcr(
     // Vercel traces the emitted standalone child and its native/PDF assets
     // explicitly; never fork a bundled public handler or a request-provided path.
     const hosted=process.env.LEXORA_PROTECTED_PREVIEW==="1"&&process.env.LEXORA_OCR_QUEUE_ENABLED==="1";
+    const long=!hosted&&!process.env.VERCEL&&provider==="native";
+    const timeoutMs=long?OCR_LIMITS.longTimeoutMs:OCR_LIMITS.timeoutMs;
     const hostedChild=resolve(process.cwd(),"apps/api/dist/services/ocrService.js");
     if(hosted&&!existsSync(hostedChild))return fail("OCR_ENGINE_FAILURE","The isolated hosted OCR entrypoint is unavailable.");
     const moduleUrl = hosted?pathToFileURL(hostedChild):new URL(import.meta.url);
@@ -481,7 +520,8 @@ export async function processDocumentOcr(
         stdio: ["ignore", "ignore", "ignore", "ipc"],
         serialization: "advanced",
         env,
-        execArgv: ["--max-old-space-size=256", "--max-semi-space-size=32", "--stack-size=4096",
+        // Long-running workers have room for large scans; at 256 MB one real 49-page file ran out of memory.
+        execArgv: ["--max-old-space-size=" + (long ? 1024 : 256), "--max-semi-space-size=32", "--stack-size=4096",
           ...(moduleUrl.pathname.endsWith(".ts") ? ["--import", pathToFileURL(require.resolve("tsx")).href] : [])],
         windowsHide: true,
       });
@@ -492,12 +532,12 @@ export async function processDocumentOcr(
       let result: ExtractedLegalMetadata | undefined;
       let failure: OcrProcessingError | undefined;
       const nativeAbort=new AbortController();
-      const deadline=Date.now()+OCR_LIMITS.timeoutMs-2_000;
-      const recognizer=provider==="remote"?new RemoteOcrSession(nativeAbort.signal,deadline):new NativeTesseractSession(nativeAbort.signal,deadline);
-      let nativeWork:Promise<void>|undefined;
-      let nativeBusy=false,closed=false;
+      const deadline=Date.now()+timeoutMs-2_000;
+      const recognizer=provider==="remote"?new RemoteOcrSession(nativeAbort.signal,deadline):new NativeTesseractSession(nativeAbort.signal,deadline,long?1:undefined);
+      const nativeWork=new Set<Promise<void>>(),nativeLimit=long?OCR_LIMITS.parallelPages:1;
+      let closed=false;
       const timer = setTimeout(() => abort(new OcrProcessingError("OCR_TIMEOUT",
-        "Document OCR exceeded the two-minute processing limit.")), OCR_LIMITS.timeoutMs);
+        "Document OCR exceeded its processing time limit.")), timeoutMs);
 
       function abort(error: OcrProcessingError) {
         failure ??= error;
@@ -512,11 +552,10 @@ export async function processDocumentOcr(
         if (failure || !value || typeof value !== "object" || !("kind" in value)) return;
         const message = value as ChildMessage;
         if(message.kind==="native-request"){
-          if(nativeBusy||!Number.isSafeInteger(message.requestId)||message.requestId<1||!Buffer.isBuffer(message.buffer)){
+          if(nativeWork.size>=nativeLimit||!Number.isSafeInteger(message.requestId)||message.requestId<1||!Buffer.isBuffer(message.buffer)){
             abort(new OcrProcessingError("OCR_ENGINE_FAILURE","Invalid native OCR request."));return;
           }
-          nativeBusy=true;
-          nativeWork=(async()=>{
+          const work:Promise<void>=(async()=>{
             let response:NativeResponse;
             try {
               if(identify(message.buffer)==="pdf")throw new OcrProcessingError("OCR_INVALID_FILE","Native OCR expected a raster page.");
@@ -531,7 +570,8 @@ export async function processDocumentOcr(
               child.send(response,error=>{if(error&&!closed)abort(new OcrProcessingError("OCR_ENGINE_FAILURE","Native OCR result could not be delivered."));});
             }
           })().catch(()=>{if(!closed)abort(new OcrProcessingError("OCR_ENGINE_FAILURE","Native OCR coordinator failed."));})
-            .finally(()=>{nativeBusy=false;});
+            .finally(()=>{nativeWork.delete(work);});
+          nativeWork.add(work);
         } else if (message.kind === "progress") {
           try { void Promise.resolve(onProgress?.(message.percent, message.message)).catch(() => {}); }
           catch { /* The caller owns progress persistence. */ }
@@ -543,12 +583,12 @@ export async function processDocumentOcr(
         clearTimeout(timer);
         closed=true;nativeAbort.abort();
         // Never release document concurrency until direct native CLI has exited.
-        await nativeWork;
+        await Promise.all(nativeWork);
         if (failure) reject(failure);
         else if (code === 0 && result) resolve(result);
         else reject(new OcrProcessingError("OCR_ENGINE_FAILURE", "The OCR process exited before completing cleanly."));
       });
-      child.send({ kind: "job", format, buffer, provider } satisfies ChildJob, (error) => {
+      child.send({ kind: "job", format, buffer, provider, long } satisfies ChildJob, (error) => {
         if (error) abort(new OcrProcessingError("OCR_ENGINE_FAILURE", "The OCR process could not receive the document."));
       });
     });
@@ -580,7 +620,7 @@ if (process.argv[2] === childArgument && process.send && process.connected) {
       if (!job || job.kind !== "job" || !Buffer.isBuffer(job.buffer) || identify(job.buffer) !== job.format || !["native","remote"].includes(job.provider)) {
         return fail("OCR_INVALID_FILE", "The OCR child received an invalid document.");
       }
-      return runExtraction(job.buffer, job.format, report, job.provider);
+      return runExtraction(job.buffer, job.format, report, job.provider, job.long === true);
     })().then((result) => finish({ kind: "result", result })).catch((error: unknown) => {
       const failure = error instanceof OcrProcessingError ? error
         : new OcrProcessingError("OCR_ENGINE_FAILURE", "The local OCR engine could not process the document.");

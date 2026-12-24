@@ -20,16 +20,21 @@ const embedder = await getLocalRetrievalEmbedder().catch(() => undefined);
 console.info(embedder ? "Search model ready" : "Search model is not configured: documents will not be indexed.");
 
 console.info("Lexora local worker started");
-while (!stopping) {
-  let worked = false;
-  try {
-    worked = await runOneDocumentJob();
-    if (embedder) {
-      const state = await runOneRetrievalIndex(embedder, 600_000);
-      if (state !== "idle") { worked = true; console.info("Search index: " + state); }
-    }
-  } catch { console.warn("Lexora local worker temporarily unavailable"); await pause(3_000); }
-  if (!worked && !stopping) await pause(1_500);
+async function loop(work: () => Promise<boolean>) {
+  while (!stopping) {
+    let worked = false;
+    try { worked = await work(); }
+    catch { console.warn("Lexora local worker temporarily unavailable"); await pause(3_000); }
+    if (!worked && !stopping) await pause(1_500);
+  }
 }
+// Two readers and one indexer, so a long scan does not hold up every other document.
+const index = async () => {
+  if (!embedder) return false;
+  const state = await runOneRetrievalIndex(embedder, 600_000);
+  if (state !== "idle") console.info("Search index: " + state);
+  return state !== "idle";
+};
+await Promise.all([loop(() => runOneDocumentJob()), loop(() => runOneDocumentJob()), loop(index)]);
 await disposeLocalRetrievalEmbedder();
 await closeDatabase();

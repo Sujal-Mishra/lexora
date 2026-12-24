@@ -65,6 +65,9 @@ test("matters, timeline, conflicts and precedents over the authenticated API", {
 
     const timeline = (await call(staff, "GET", path + "/timeline")).body;
     assert.deepEqual([timeline.analysed, timeline.waiting, timeline.failed, timeline.events.map(e => e.date)], [2, 1, 0, ["2023-03-12", "2023-03-21"]]);
+    assert.equal(timeline.unreadPages, 0);
+    await q("update document_extractions set warnings=$2::jsonb where document_id=$1", [two, JSON.stringify(["Page 7 took too long to recognise and was not read.", "Page 8 contained no readable text."])]);
+    for (const view of ["/timeline", "/conflicts"]) assert.equal((await call(alpha, "GET", path + view)).body.unreadPages, 1);
     const conflict = (await call(alpha, "GET", path + "/conflicts")).body.conflicts[0];
     assert.equal(conflict.review, "open"); assert.equal(conflict.sides.length, 2);
     assert.equal((await call(staff, "PUT", path + "/conflicts/" + conflict.id, { state: "dismissed" })).status, 403);

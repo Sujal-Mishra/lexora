@@ -33,10 +33,11 @@ function useAnalysis<T>(load: (signal: AbortSignal) => Promise<T>) {
   }, [load, revision]);
   return { value, setValue, failed, retry: () => refresh(n => n + 1) };
 }
-function Unread({ waiting, failed }: { waiting: number; failed: number }) {
+function Unread({ waiting, failed, unreadPages }: { waiting: number; failed: number; unreadPages: number }) {
   return <>
     {waiting > 0 && <p className="lx-passage-notice" role="status">{plural(waiting, "document is", "documents are")} still being read and not included here.</p>}
     {failed > 0 && <p className="lx-passage-notice" role="status">{plural(failed, "document")} could not be read and {failed === 1 ? "is" : "are"} not included. Open the original, or upload a clearer copy.</p>}
+    {unreadPages > 0 && <p className="lx-passage-notice" role="status">{plural(unreadPages, "page")} could not be read and {unreadPages === 1 ? "is" : "are"} not included. Check the originals.</p>}
   </>;
 }
 const Loading = ({ failed, retry }: { failed: boolean; retry: () => void }) => failed
@@ -54,7 +55,7 @@ function TimelineView({ matterId }: { matterId: string }) {
   if (!value) return <Loading failed={failed} retry={retry}/>;
   const events = value.events.filter(event => (!label || event.label === label) && (!person || event.people.includes(person)));
   return <section className="space-y-4" aria-label="Timeline">
-    <Unread waiting={value.waiting} failed={value.failed}/>
+    <Unread waiting={value.waiting} failed={value.failed} unreadPages={value.unreadPages}/>
     {!value.events.length ? <EditorialState type="empty" title="No dates found" description={value.analysed ? "The readable documents contain no recognisable dates." : "Add documents to build the timeline."}/> : <>
       <div className="lx-filter-row">
         <select className="lx-input" aria-label="Type of event" value={label} onChange={event => setLabel(event.target.value)}><option value="">All events</option>{options.labels.map(item => <option key={item}>{item}</option>)}</select>
@@ -101,7 +102,7 @@ function ConflictsView({ matterId }: { matterId: string }) {
   const active = value.conflicts.filter(item => item.review !== "dismissed"), dismissed = value.conflicts.filter(item => item.review === "dismissed");
   const card = (conflict: Conflict) => <ConflictCard key={conflict.id} conflict={conflict} canReview={user?.role !== "staff"} onReview={state => { void review(conflict.id, state); }}/>;
   return <section className="space-y-4" aria-label="Inconsistencies">
-    <Unread waiting={value.waiting} failed={value.failed}/>
+    <Unread waiting={value.waiting} failed={value.failed} unreadPages={value.unreadPages}/>
     {saveFailed && <p className="lx-error-inline" role="alert">Your decision was not saved. Try again.</p>}
     {active.length > 0 && <p className="lx-meta" role="status">{plural(active.length, "possible conflict")} across {plural(value.analysed, "document")}</p>}
     {active.map(card)}

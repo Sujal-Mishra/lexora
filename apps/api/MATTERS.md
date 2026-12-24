@@ -20,15 +20,19 @@ Planted errors in public Supreme Court judgments that describe one event or sum 
 
 | Planted error | Caught |
 |---|---|
-| Date one slip away, two documents | 281 of 470 (60%) |
-| Date one slip away, inside one document | 130 of 299 (43%) |
-| Date changed to a distant one, two documents | 45 of 470 (10%) |
+| Date one slip away, two documents | 267 of 474 (56%) |
+| Date one slip away, inside one document | 124 of 303 (41%) |
+| Date changed to a distant one, two documents | 42 of 474 (9%) |
 | Amount with one wrong digit, two documents | 53 of 63 (84%) |
 
 Untouched judgments split into two documents gave about 0.3 findings each, some of them real errors in the published text.
 Two invented cases (employment, property sale) scored once, before any adjustment for them: 9 of 10 planted contradictions, no false ones.
 Real High Court documents (2,924 PDFs, 25 courts, AWS open data, CC-BY-4.0): 2,908 read. The rest were restricted, over 300 pages, over 60 scanned pages, or not valid PDFs. Broken text layers are read from the page image.
-160 real cases with 4 to 7 orders each: 0.16 findings per case (0.82 before headings, signing dates, portal stamps and counsel names were handled). Their true contradictions were not labelled, so this measures noise, not what was missed.
-Real pleadings, FIRs, handwriting and phone photos have not been measured.
+160 real cases with 4 to 7 orders each: 0.11 findings per case (0.82 before headings, signing dates, portal stamps and counsel names were handled). Their true contradictions were not labelled, so this measures noise, not what was missed.
+Real case files uploaded through the website (published by the National Green Tribunal and the CBI: replies, affidavits, inspection reports, FIRs): 103 files in 17 folders. 102 were read; one has 334 pages, over the 300-page limit. 13 of 13 checked FIR registration dates were on the timeline.
+Findings on those files need a person. On four cases not used for tuning: 16 findings, 4 per case. By the developer's own reading, not a lawyer's, roughly one finding in three was worth raising (for example one FIR dated both 19.8.1991 and 29.8.1991); the rest were separate events or scan errors.
+Files over 25 MB (31 of 318 tribunal files) cannot be uploaded. Handwriting and phone photos have not been measured.
+
+Long-running workers read up to 300 scanned pages, four at a time, for up to 20 minutes. Hosted functions keep 60 pages and two minutes.
 
 Run locally with `npm run dev` and `npm run worker:local`. Test with `npm run test:matters`.

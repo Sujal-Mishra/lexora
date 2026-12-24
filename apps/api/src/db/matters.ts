@@ -1,3 +1,4 @@
+import { UNREAD_PAGE } from "../services/ocrService.js";
 import { and, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { database } from "./index.js";
 import { documentExtractions, documents, matterConflictReviews, matterDocuments, matters } from "./schema.js";
@@ -49,15 +50,15 @@ export async function removeMatterDocument(tenantId: string, id: string, documen
   return (await database().delete(matterDocuments).where(and(eq(matterDocuments.tenantId, tenantId), eq(matterDocuments.matterId, id), eq(matterDocuments.documentId, documentId))).returning({ id: matterDocuments.documentId })).length > 0;
 }
 /** Extracted pages of the matter's finished documents, plus how many are not readable yet. */
-export async function matterEvidence(tenantId: string, id: string): Promise<{ documents: FactDocument[]; waiting: number; failed: number } | undefined> {
+export async function matterEvidence(tenantId: string, id: string): Promise<{ documents: FactDocument[]; waiting: number; failed: number; unreadPages: number } | undefined> {
   const matter = await getMatter(tenantId, id);
   if (!matter) return undefined;
-  const rows = await database().select({ id: documents.id, title: documents.title, pages: documentExtractions.pageResults })
+  const rows = await database().select({ id: documents.id, title: documents.title, pages: documentExtractions.pageResults, warnings: documentExtractions.warnings })
     .from(matterDocuments).innerJoin(documents, liveDocument).innerJoin(documentExtractions, and(eq(documentExtractions.tenantId, documents.tenantId), eq(documentExtractions.documentId, documents.id)))
     .where(and(eq(matterDocuments.tenantId, tenantId), eq(matterDocuments.matterId, id), eq(documents.status, "ready"))).orderBy(matterDocuments.addedAt);
   const failed = matter.documents.filter(item => item.status === "failed").length;
-  const unread = { waiting: matter.documents.length - rows.length - failed, failed };
-  return { documents: rows, ...unread };
+  const unreadPages = rows.flatMap(row => row.warnings).filter(warning => warning.endsWith(UNREAD_PAGE)).length;
+  return { documents: rows.map(({ id, title, pages }) => ({ id, title, pages })), waiting: matter.documents.length - rows.length - failed, failed, unreadPages };
 }
 export async function conflictReviews(tenantId: string, id: string) {
   const rows = await database().select({ key: matterConflictReviews.conflictKey, state: matterConflictReviews.state }).from(matterConflictReviews).where(and(eq(matterConflictReviews.tenantId, tenantId), eq(matterConflictReviews.matterId, id)));

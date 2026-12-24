@@ -146,3 +146,33 @@ test("a stamp in the middle of a sentence does not break it, and a cut-off sente
   assert.equal(fact.iso, "2023-03-12"); assert.deepEqual(more, []); assert.equal(fact.sentence.quote, text);
   assert.deepEqual(conflicts(doc("a", "The Court repeatedly asked the petitioner to avail the appellate remedy which counsel for the petitioner"), doc("b", "The Court repeatedly asked the petitioner to avail the appellate remedy which counsel for the petitioner refused to accept.")), []);
 });
+test("real filings: one copied disagreement is one finding, and tables, stock denials, print stamps and signing dates are not findings", () => {
+  const says = "The direct discharge of leachate into the northern creek was observed by the team.", denies = "The direct discharge of leachate into the northern creek was not observed by the team.";
+  const found = conflicts(doc("a", says), doc("b", denies), doc("c", denies)).filter(c => c.kind === "statement");
+  assert.equal(found.length, 1); assert.deepEqual(found[0].sides.map(side => side.sources.length), [1, 2]);
+  const none = (a, b) => assert.deepEqual(conflicts(doc("a", a), doc("b", b)), [], a);
+  none("As regards the contention raised by the applicant in para 7 of the application.", "As regards the contents of para 36, the contention raised by the applicant is denied.");
+  none("Legal proposal submitted by the regional office vide action No. LEGAL-240426011.", "Legal proposal submitted by the regional office vide action No, LEGAL-240426011.");
+  none("7/1/2026, 6:02 PM PDF.js viewer\nThe stack height of the furnace is recorded.", "9/1/2026, 6:02 PM PDF.js viewer\nThe stack height of the furnace is recorded.");
+  none("Verified at Mumbai on this 7th day of October, 2026 that the contents are true.", "Verified at Mumbai on this 9th day of October, 2026 that the contents are true.");
+  assert.equal(conflicts(doc("a", "The tenant received a notice before the premises were sealed."), doc("b", "The tenant received no notice before the premises were sealed.")).filter(c => c.kind === "statement").length, 1);
+});
+test("two FIRs with different numbers are two FIRs, even when a form separates the number from its label", () => {
+  const form = (id, number, date) => doc(id, `District PS: Year FIR No. Date Jabalpur CBI, ACB 2026 ${number} ${date}`);
+  assert.deepEqual(conflicts(form("a", "RC0092026A0004", "11.06.2026"), form("b", "RC0052026A0022", "27.08.2026")), []);
+});
+test("a report on two sites that says both things on one page is not a contradiction", () => {
+  const report = "Bhandarli site.\n4. The direct discharge of leachate in the creek was not observed.\nDiva site.\n4. The direct discharge of leachate in the Desai creek was observed.";
+  assert.deepEqual(conflicts(doc("a", report), doc("b", report)).filter(c => c.kind === "statement"), []);
+});
+test("table rows, stock lines and conditions are not findings, and a year split by a scan is read whole", () => {
+  const none = (a, b) => assert.deepEqual(conflicts(doc("a", a), doc("b", b)).filter(c => c.kind === "statement"), [], a);
+  none("Rehabilitation and management of the catchment area of the Ghaggar River.", "Rehabilitation and management of the catchment area of the Ghaggar River does not relate to this office.");
+  none("Within 15 days, if fail to submit the bank guarantee, 12% penal charges will be imposed.", "12% penal charges will be imposed for the bank guarantee within 15 days.");
+  none("Verified at Sirsa that the contents of the affidavit are correct to the best of my knowledge.", "Verified at Panchkula that the contents of the affidavit are correct to my knowledge and nothing is not disclosed.");
+  none("Part of it is false and nothing material has been concealed therefrom.", "No part of it is false and nothing material has been concealed therefrom.");
+  none("2. No Flexible telescopic chute has been provided at the discharge point of the conveyor.", "Flexible telescopic chute has not been provided at the discharge point of the conveyor.");
+  assert.deepEqual(extractFacts(doc("a", "Notification 221(E) dated 18.01.20 21 (COVID-19 period) is enclosed.")).dates.map(d => d.iso), ["2021-01-18"]);
+  const list = "4. Rajpura sewage plant DLG 10 April, 2026 complying.\n5. Rajpura sewage plant DLG 10 April, 2026 complying.\n9. Patiala sewage plant DLG 15 April, 2026 complying.";
+  assert.deepEqual(conflicts(doc("a", list)), []);
+});

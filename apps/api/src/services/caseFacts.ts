@@ -32,9 +32,10 @@ const TOPICS = {
   marriage: ["Marriage", /\b(?:marriage|married|solemni[sz]ed)\b|विवाह|शादी/gi],
   examination: ["Medical", /\b(?:post[- ]?mortem|autopsy|medical(?:ly)? examin(?:ed|ation)|hospitali[sz](?:ed|ation)|(?:medically )?examined (?:on|at)|admitted (?:to|in|at) (?:[\w.]+ ){0,4}hospital|date of (?:admission|discharge)|discharged from (?:[\w.]+ ){0,4}hospital|operated (?:on|upon)|surgery)\b/gi],
   statement: ["Statement", /\b(?:statements?|deposed|deposition|affirmed|sworn|cross[- ]examin(?:ed|ation)|affidavit)\b|बयान/gi],
-  report: ["Report", /\b(?:reports?|inspection|survey|audit)\b|रिपोर्ट/gi],
-  letter: ["Letter", /\b(?:letters?|communications?|e-?mails?|correspondence|representations?|repl(?:y|ied))\b|पत्र/gi],
-  notification: ["Notification or circular", /\b(?:notifications?|notified|circulars?|gazette|office memorandum|corrigendum|resolution|government order|scheme)\b|अधिसूचना/gi],
+  report: ["Report", /\b(?:reports?|inspect(?:ion|ed)|site visits?|visited|survey(?:ed)?|audit)\b|रिपोर्ट/gi],
+  letter: ["Letter", /\b(?:letters?|communications?|e-?mails?|correspondence|representations?|repl(?:y|ied))\b|\bsent:|पत्र/gi],
+  notification: ["Notification or circular", /\b(?:notifications?|notified|circulars?|gazette|office memorandum|corrigendum|resolution|government order|guidelines?|direction no|scheme)\b|अधिसूचना/gi],
+  permission: ["Permission or approval", /\b(?:permissions?|n\.?o\.?c\b|no objection|approv(?:al|als|ed)|clearances?|consent to (?:establish|operate)|licen[cs]es?)\b|अनुमति/gi],
   meeting: ["Meeting", /\b(?:meetings?|minutes)\b|बैठक/gi],
   service: ["Employment", /\b(?:appoint(?:ed|ment)|promot(?:ed|ion)|joined|joining|retire(?:d|ment)|superannuat(?:ed|ion)|suspended|resign(?:ed|ation)|regulari[sz](?:ed|ation))\b|नियुक्त/gi],
   registration: ["Registration", /\b(?:registration|certificates?)\b|पंजीकरण/gi],
@@ -58,7 +59,7 @@ const TOPICS = {
 } as const satisfies Record<string, readonly [string, RegExp]>;
 export type Topic = keyof typeof TOPICS;
 export const topicLabel = (topic: Topic): string => TOPICS[topic][0];
-const DATE_TOPICS: readonly Topic[] = ["birth", "death", "arrest", "fir", "chargesheet", "bail", "cheque", "dishonour", "notice", "agreement", "termination", "loan", "payment", "delivery", "incident", "marriage", "examination", "statement", "report", "letter", "notification", "meeting", "service", "registration", "auction", "effect", "validity", "application", "hearing", "order", "filing"];
+const DATE_TOPICS: readonly Topic[] = ["birth", "death", "arrest", "fir", "chargesheet", "bail", "cheque", "dishonour", "notice", "agreement", "termination", "loan", "payment", "delivery", "incident", "marriage", "examination", "statement", "report", "letter", "notification", "permission", "meeting", "service", "registration", "auction", "effect", "validity", "application", "hearing", "order", "filing"];
 const AMOUNT_TOPICS: readonly Topic[] = ["cheque", "rent", "deposit", "price", "invoice", "compensation", "loan", "outstanding", "payment"];
 
 /** Same length as the input, so positions carry over. */
@@ -70,6 +71,9 @@ const STAMPS = [
   /This\s+is\s+a\s+digitally\s+signed\s+(?:order|judge?ment)\.?/gi,
   /The\s+authenticity\s+of\s+the\s+(?:order|judge?ment)\s+can\s+be\s+re-?verified\s+from[\s\S]{0,120}?(?:shown\s+above|QR\s+code)\.?/gi,
   /Digitally\s+Signed\s+By:?[^\n]{0,60}?(?=\s*(?:Signing|\n|$))/gi,
+  // "7/1/26, 6:02 PM  PDF.js viewer": added by a browser when a page is printed.
+  /^[ \t]*\d{1,2}\/\d{1,2}\/\d{2,4},[ \t]+\d{1,2}:\d{2}(?:[ \t]*[AP]M)?\b[^\n]{0,60}/gim,
+  /Printed\s+For:[^\n]*(?:\n[^\n]{0,40}\d{4}[ \t]*(?=\n|$))?/g,
   /Signing\s+Date:?\s*[\d./-]+(?:\s+[\d:]+)?/gi, /Signature\s+Not\s+Verified/gi, /\bPage\s+\d+\s+of\s+\d+\b/gi,
 ];
 /** Same length as the input, so positions carry over. */
@@ -81,6 +85,8 @@ const isOwnDate = (before: string, raw: string, after: string) => /(?:O R D E R|
   || /\n\s*(?:ORDER|JUDGMENT)\s*\n\s*(?:Date\s*:\s*)?$/.test(before) || /\bOrder\s+No\.?\s*\d+\s*\/?\s*Dated\s*:?\s*$/i.test(before) || /^\s*Present\s*:/.test(after)
   || /DATED\s+THIS\s+(?:THE\s+)?$/.test(before) || /\d{4}\s+(?:ORDER|JUDGMENT)\s+DATED\s*:\s*$/.test(before)
   || /^[A-Z]/i.test(raw) && /(?:,\s*(?:A?CJ|JJ?)\.?|\bJ ?udge\)?|\bJUDGE\)?|\bMASTER\)|\)\s*Judge)\s*$/.test(before);
+/** "Verified at Mumbai on this 7th day of October": when a record was signed, not something it reports. */
+const SIGNED = /\b(?:verified|witness whereof|(?:solemnly )?affirmed|sworn|signed|deposed)\b(?: and \w+)?(?: by me)? ?(?:at|before|in)? ?[\p{L} ,.]{0,120}?\bon ?(?:this|the)?(?: the)?[^\p{L}\d]{0,4}$/iu;
 /** Lines listing who appeared, where counsel and judges are named rather than people in the case. */
 const APPEARANCE = /\bThrough\s*:|\bThrough\s+(?:Mr|Ms|Mrs|Dr|Counsel|None)\b|\bCORAM\b|\bAdvs?\b|\bAdvocates\b|\bCGSC\b|\b(?:Standing|Senior) Counsel\b|\bAdvocates? General\b/;
 
@@ -125,7 +131,7 @@ const EDGE = "(?<![\\p{L}\\p{N}.-]|(?<!\\.\\d{4})/)", TAIL = "(?![\\p{L}\\p{N}]|
 const DAY = "(\\d{1,2})\\s*(?:st|nd|rd|th|[™°^\"'?”’]{1,2})?";
 const DATE_PATTERNS: ReadonlyArray<[RegExp, (m: RegExpMatchArray) => [number, number, number]]> = [
   [new RegExp(`${EDGE}(\\d{4})-(\\d{2})-(\\d{2})${TAIL}`, "giu"), m => [+m[1], +m[2], +m[3]]],
-  [new RegExp(`${EDGE}(\\d{1,2})\\s?([./-])\\s?(\\d{1,2})\\s?\\2\\s?(\\d{4}|\\d{2})${TAIL}`, "giu"), m => [+m[4], +m[3], +m[1]]],
+  [new RegExp(`${EDGE}(\\d{1,2})\\s?([./-])\\s?(\\d{1,2})\\s?\\2\\s?(\\d{4}|20 [0-3]\\d|\\d{2})${TAIL}`, "giu"), m => [+m[4].replace(" ", ""), +m[3], +m[1]]], // "18.01.20 21": a year split by the scan
   [new RegExp(`${EDGE}${DAY}(?:\\s+day)?(?:\\s+of)?(?:[\\s-]+|(?<=\\d(?:st|nd|rd|th)))${MONTH}[\\s,-]+(\\d{4})${TAIL}`, "giu"), m => [+m[3], monthNumber(m[2]), +m[1]]],
   [new RegExp(`${EDGE}${MONTH}\\s+${DAY}\\s*,?\\s+(\\d{4})${TAIL}`, "giu"), m => [+m[3], monthNumber(m[1]), +m[2]]],
   [new RegExp(`${EDGE}${MONTH}[\\s,]+(\\d{4})${TAIL}`, "giu"), m => [+m[2], monthNumber(m[1]), 0]],
@@ -219,7 +225,7 @@ export function extractFacts(document: FactDocument): CaseFacts {
     ])].slice(0, 6);
     for (const date of findDates(whole.plain)) {
       const { sentence, at, end } = around(date.at, date.end);
-      facts.dates.push({ iso: date.iso, precision: date.precision, raw: sentence.quote.slice(at, end), at, topic: isOwnDate(clean.slice(Math.max(0, span.start + date.at - 60), span.start + date.at), whole.quote.slice(date.at, date.end), cleanPlain.slice(span.start + date.end, span.start + date.end + 20)) ? "own" : DOCUMENT_DATE.test(sentence.plain) ? "document" : nearestTopic(sentence.plain, at, end, DATE_TOPICS), sentence, people: people(sentence.plain) });
+      facts.dates.push({ iso: date.iso, precision: date.precision, raw: sentence.quote.slice(at, end), at, topic: isOwnDate(clean.slice(Math.max(0, span.start + date.at - 60), span.start + date.at), whole.quote.slice(date.at, date.end), cleanPlain.slice(span.start + date.end, span.start + date.end + 20)) ? "own" : DOCUMENT_DATE.test(sentence.plain) || SIGNED.test(whole.plain.slice(0, date.at)) ? "document" : nearestTopic(sentence.plain, at, end, DATE_TOPICS), sentence, people: people(sentence.plain) });
     }
     for (const amount of findAmounts(whole.plain)) {
       const { sentence, at, end } = around(amount.at, amount.end);
