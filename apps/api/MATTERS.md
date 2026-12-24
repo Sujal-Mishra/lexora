@@ -27,6 +27,8 @@ Planted errors in public Supreme Court judgments that describe one event or sum 
 
 Untouched judgments split into two documents gave about 0.3 findings each, some of them real errors in the published text.
 Two invented cases (employment, property sale) scored once, before any adjustment for them: 9 of 10 planted contradictions, no false ones.
-Real pleadings, FIRs and poor scans have not been measured.
+Real High Court documents (2,924 PDFs, 25 courts, AWS open data, CC-BY-4.0): 2,908 read. The rest were restricted, over 300 pages, over 60 scanned pages, or not valid PDFs. Broken text layers are read from the page image.
+160 real cases with 4 to 7 orders each: 0.16 findings per case (0.82 before headings, signing dates, portal stamps and counsel names were handled). Their true contradictions were not labelled, so this measures noise, not what was missed.
+Real pleadings, FIRs, handwriting and phone photos have not been measured.
 
 Run locally with `npm run dev` and `npm run worker:local`. Test with `npm run test:matters`.

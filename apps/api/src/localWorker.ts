@@ -25,7 +25,7 @@ while (!stopping) {
   try {
     worked = await runOneDocumentJob();
     if (embedder) {
-      const state = await runOneRetrievalIndex(embedder);
+      const state = await runOneRetrievalIndex(embedder, 600_000);
       if (state !== "idle") { worked = true; console.info("Search index: " + state); }
     }
   } catch { console.warn("Lexora local worker temporarily unavailable"); await pause(3_000); }

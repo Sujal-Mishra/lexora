@@ -9,7 +9,7 @@ export interface SourceRef { documentId: string; documentTitle: string; page: nu
 export interface Sentence extends SourceRef { /** Quote with line breaks and digits normalised, for matching only. */ plain: string }
 export interface DateFact { iso: string; precision: "day" | "month"; raw: string; at: number; topic: Topic; sentence: Sentence; people: string[] }
 export interface AmountFact { rupees: number; raw: string; at: number; topic: Topic; sentence: Sentence }
-export interface NameFact { name: string; parent?: string; sentence: Sentence }
+export interface NameFact { name: string; parent?: string; /** Listed as appearing for a party, or as a judge. */ counsel?: boolean; sentence: Sentence }
 export interface ReferenceFact { kind: string; value: string; raw: string; sentence: Sentence }
 export interface CaseFacts { sentences: Sentence[]; dates: DateFact[]; amounts: AmountFact[]; names: NameFact[]; references: ReferenceFact[] }
 
@@ -41,9 +41,11 @@ const TOPICS = {
   auction: ["Tender or auction", /\b(?:auction(?:ed)?|tenders?|bids?|allot(?:ted|ment))\b/gi],
   validity: ["Validity period", /\b(?:policy|valid (?:from|till|until|up ?to)|validity|expir(?:ed|y|es))\b/gi],
   document: ["Date on document", /(?!)/g],
+  /** The date an order in this file was itself made, as opposed to an order it mentions. */
+  own: ["Order or judgment", /(?!)/g],
   effect: ["Takes effect", /\b(?:with effect from|w\.e\.f\b|came into force|come into force|effective from|appointed date)/gi],
   application: ["Application", /\b(?:applications?|applied|requested|proposal)\b|आवेदन/gi],
-  hearing: ["Hearing", /\b(?:hearing|heard|adjourned|listed (?:on|for)|next date)\b|सुनवाई/gi],
+  hearing: ["Hearing", /\b(?:hearing|heard|adjourned|(?:re-?)?list(?:ed)? (?:on|for|before)|re-?notify|put up (?:on|for)|returnable|next date)\b|सुनवाई/gi],
   order: ["Order or judgment", /\b(?:order(?:ed)?|judg(?:e)?ment|decree(?:d)?|award(?:ed)?|convicted|acquitted|dismissed|allowed|decided|quashed|directed|granted)\b|आदेश|निर्णय/gi],
   filing: ["Filing", /\b(?:filed|instituted|preferred|lodged|petition|appeal|suit|complaint)\b|दायर|याचिका/gi],
   rent: ["Rent", /\brent\b|किराया/gi],
@@ -62,6 +64,26 @@ const AMOUNT_TOPICS: readonly Topic[] = ["cheque", "rent", "deposit", "price", "
 /** Same length as the input, so positions carry over. */
 const plainText = (text: string) => text.replace(/[०-९]/g, digit => String(digit.charCodeAt(0) - 0x966)).replace(/\s/g, " ").replace(/[‐‑‒–—−]/g, "-").replace(/[‘’]/g, "'");
 
+/** Portal and signature stamps printed over court PDFs. They can fall in the middle of a sentence and carry dates that are not part of the case. */
+const STAMPS = [
+  /(?:The\s+)?(?:Order|Judge?ment)\s+is\s+downloaded\s+from\s+the\s+[\w\s]{2,40}?Server\s+on\s+[\d/.-]+(?:\s+at\s+[\d:]+)?/gi,
+  /This\s+is\s+a\s+digitally\s+signed\s+(?:order|judge?ment)\.?/gi,
+  /The\s+authenticity\s+of\s+the\s+(?:order|judge?ment)\s+can\s+be\s+re-?verified\s+from[\s\S]{0,120}?(?:shown\s+above|QR\s+code)\.?/gi,
+  /Digitally\s+Signed\s+By:?[^\n]{0,60}?(?=\s*(?:Signing|\n|$))/gi,
+  /Signing\s+Date:?\s*[\d./-]+(?:\s+[\d:]+)?/gi, /Signature\s+Not\s+Verified/gi, /\bPage\s+\d+\s+of\s+\d+\b/gi,
+];
+/** Same length as the input, so positions carry over. */
+const withoutStamps = (text: string) => STAMPS.reduce((value, stamp) => value.replace(stamp, found => found.replace(/[^\n]/g, " ")), text);
+/** "O R D E R % 25.11.2024": the heading ends here and the order's own words begin. */
+const ORDER_HEADING = /(?:O R D E R|J U D G E? ?M E N T|(?<!\d ?)%)(?:\s*\(ORAL\))?\s*%?\s*\d{1,2}[./-]\d{1,2}[./-]\d{4}(?:\s+(?:O R D E R|J U D G E? ?M E N T))?(?=\s)/g;
+/** True when a date is the one an order was made on: under its heading, or beside the judge's signature. */
+const isOwnDate = (before: string, raw: string, after: string) => /(?:O R D E R|J U D G E? ?M E N T|(?<!\d ?)%)(?:\s*\(ORAL\))?\s*%?\s*$/.test(before)
+  || /\n\s*(?:ORDER|JUDGMENT)\s*\n\s*(?:Date\s*:\s*)?$/.test(before) || /\bOrder\s+No\.?\s*\d+\s*\/?\s*Dated\s*:?\s*$/i.test(before) || /^\s*Present\s*:/.test(after)
+  || /DATED\s+THIS\s+(?:THE\s+)?$/.test(before) || /\d{4}\s+(?:ORDER|JUDGMENT)\s+DATED\s*:\s*$/.test(before)
+  || /^[A-Z]/i.test(raw) && /(?:,\s*(?:A?CJ|JJ?)\.?|\bJ ?udge\)?|\bJUDGE\)?|\bMASTER\)|\)\s*Judge)\s*$/.test(before);
+/** Lines listing who appeared, where counsel and judges are named rather than people in the case. */
+const APPEARANCE = /\bThrough\s*:|\bThrough\s+(?:Mr|Ms|Mrs|Dr|Counsel|None)\b|\bCORAM\b|\bAdvs?\b|\bAdvocates\b|\bCGSC\b|\b(?:Standing|Senior) Counsel\b|\bAdvocates? General\b/;
+
 const ABBREVIATION = /(?:rs\.$)|(?:^|[\s(])(?:nos?|rs|m\/s|mr|mrs|ms|dr|smt|shri|sri|km|kum|vs?|sec|secs|art|arts|ld|hon'ble|ors|anr|dt|adv|advs|cr|crl|c|w\.p|s\.l\.p|ltd|pvt|co|st|regd|para|paras|pg|pp|p|u\/s|r\/w|i\.e|e\.g|viz|etc|approx|sr|jr|dept|govt|a\/c|[a-z])\.$/i;
 const NEW_BLOCK = /^\s*(?:\(?\d{1,3}[.)]\s|\([a-zivx]{1,4}\)\s|[•▪●-]\s|[A-Z\u0900-\u097F][\w\u0900-\u097F /.'()&-]{1,45}\s*:\s)/;
 
@@ -69,6 +91,7 @@ const NEW_BLOCK = /^\s*(?:\(?\d{1,3}[.)]\s|\([a-zivx]{1,4}\)\s|[•▪●-]\s|[A
 export function splitSentences(text: string): Array<{ start: number; end: number }> {
   const parts: Array<{ start: number; end: number }> = [];
   let start = 0;
+  const headings = new Set([...text.matchAll(ORDER_HEADING)].map(match => match.index + match[0].length));
   const push = (end: number) => {
     let from = start, to = end;
     while (from < to && /\s/.test(text[from])) from++;
@@ -78,6 +101,7 @@ export function splitSentences(text: string): Array<{ start: number; end: number
   };
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
+    if (headings.has(i)) push(i);
     if (char === "\n") {
       if (text[i + 1] === "\n" || NEW_BLOCK.test(text.slice(i + 1, i + 60).split("\n")[0])) push(i + 1);
     } else if (char === "।" || ((char === "." || char === "?" || char === "!" || char === ";") && /^["'”’)]*\s+["'“‘(]*[A-Z0-9\u0900-\u097F]/.test(text.slice(i + 1, i + 8)))) {
@@ -95,12 +119,14 @@ const MONTHS: Record<string, number> = {};
   .forEach((pattern, index) => { MONTHS[pattern] = index + 1; });
 const monthNumber = (word: string) => Object.entries(MONTHS).find(([pattern]) => new RegExp(`^(?:${pattern})$`, "i").test(word))![1];
 const MONTH = `(${Object.keys(MONTHS).join("|")})\\.?`;
-const EDGE = "(?<![\\p{L}\\p{N}/.-])", TAIL = "(?![\\p{L}\\p{N}]|[/-][\\p{L}\\p{N}])";
-const DAY = "(\\d{1,2})\\s*(?:st|nd|rd|th)?";
+// "04. 04.10.2016" is entry 04 on an order sheet, not 2010; "17.02.2021/18.02.2021" is two dates.
+const EDGE = "(?<![\\p{L}\\p{N}.-]|(?<!\\.\\d{4})/)", TAIL = "(?![\\p{L}\\p{N}]|\\s?\\.\\d|-[\\p{L}\\p{N}]|/(?!\\d{1,2}\\.\\d{1,2}\\.\\d{4})[\\p{L}\\p{N}])";
+// Scanners read a raised "th" as ™, ° or a quotation mark.
+const DAY = "(\\d{1,2})\\s*(?:st|nd|rd|th|[™°^\"'?”’]{1,2})?";
 const DATE_PATTERNS: ReadonlyArray<[RegExp, (m: RegExpMatchArray) => [number, number, number]]> = [
   [new RegExp(`${EDGE}(\\d{4})-(\\d{2})-(\\d{2})${TAIL}`, "giu"), m => [+m[1], +m[2], +m[3]]],
   [new RegExp(`${EDGE}(\\d{1,2})\\s?([./-])\\s?(\\d{1,2})\\s?\\2\\s?(\\d{4}|\\d{2})${TAIL}`, "giu"), m => [+m[4], +m[3], +m[1]]],
-  [new RegExp(`${EDGE}${DAY}(?:\\s+day)?(?:\\s+of)?[\\s-]+${MONTH}[\\s,-]+(\\d{4})${TAIL}`, "giu"), m => [+m[3], monthNumber(m[2]), +m[1]]],
+  [new RegExp(`${EDGE}${DAY}(?:\\s+day)?(?:\\s+of)?(?:[\\s-]+|(?<=\\d(?:st|nd|rd|th)))${MONTH}[\\s,-]+(\\d{4})${TAIL}`, "giu"), m => [+m[3], monthNumber(m[2]), +m[1]]],
   [new RegExp(`${EDGE}${MONTH}\\s+${DAY}\\s*,?\\s+(\\d{4})${TAIL}`, "giu"), m => [+m[3], monthNumber(m[1]), +m[2]]],
   [new RegExp(`${EDGE}${MONTH}[\\s,]+(\\d{4})${TAIL}`, "giu"), m => [+m[2], monthNumber(m[1]), 0]],
 ];
@@ -169,10 +195,12 @@ const DOCUMENT_DATE = /^\W*(?:(?:place|स्थान) ?:? ?\p{L}+ ?,? ?)?(?:da
 const LONGEST_QUOTE = 600;
 export function extractFacts(document: FactDocument): CaseFacts {
   const facts: CaseFacts = { sentences: [], dates: [], amounts: [], names: [], references: [] };
-  for (const { page, text, source } of document.pages) for (const span of splitSentences(text)) {
+  for (const { page, text, source } of document.pages) {
+    const clean = withoutStamps(text), cleanPlain = plainText(clean);
+    for (const span of splitSentences(clean)) {
     const make = (start: number, end: number): Sentence => {
       const quote = text.slice(start, end);
-      return { documentId: document.id, documentTitle: document.title, page, start, end, quote, ocr: source === "ocr", plain: plainText(quote) };
+      return { documentId: document.id, documentTitle: document.title, page, start, end, quote, ocr: source === "ocr", plain: cleanPlain.slice(start, end) };
     };
     const whole = make(span.start, span.end);
     // Very long sentences are shown as an exact window around the fact, cut at spaces.
@@ -191,7 +219,7 @@ export function extractFacts(document: FactDocument): CaseFacts {
     ])].slice(0, 6);
     for (const date of findDates(whole.plain)) {
       const { sentence, at, end } = around(date.at, date.end);
-      facts.dates.push({ iso: date.iso, precision: date.precision, raw: sentence.quote.slice(at, end), at, topic: DOCUMENT_DATE.test(sentence.plain) ? "document" : nearestTopic(sentence.plain, at, end, DATE_TOPICS), sentence, people: people(sentence.plain) });
+      facts.dates.push({ iso: date.iso, precision: date.precision, raw: sentence.quote.slice(at, end), at, topic: isOwnDate(clean.slice(Math.max(0, span.start + date.at - 60), span.start + date.at), whole.quote.slice(date.at, date.end), cleanPlain.slice(span.start + date.end, span.start + date.end + 20)) ? "own" : DOCUMENT_DATE.test(sentence.plain) ? "document" : nearestTopic(sentence.plain, at, end, DATE_TOPICS), sentence, people: people(sentence.plain) });
     }
     for (const amount of findAmounts(whole.plain)) {
       const { sentence, at, end } = around(amount.at, amount.end);
@@ -203,7 +231,7 @@ export function extractFacts(document: FactDocument): CaseFacts {
     }
     for (const match of whole.plain.matchAll(PERSON)) {
       const name = cleanName(match[1]);
-      if (name?.includes(" ")) facts.names.push({ name, sentence: around(match.index, match.index + match[0].length).sentence });
+      if (name?.includes(" ")) facts.names.push({ name, counsel: APPEARANCE.test(whole.plain), sentence: around(match.index, match.index + match[0].length).sentence });
     }
     for (const match of whole.plain.matchAll(ROLE_NAME)) {
       const name = cleanName(match[1]);
@@ -211,6 +239,7 @@ export function extractFacts(document: FactDocument): CaseFacts {
     }
     for (const [kind, pattern] of REFERENCES) for (const match of whole.plain.matchAll(pattern)) {
       facts.references.push({ kind, raw: match[1], value: match[1].toUpperCase().replace(/ *OF */, "/").replace(/[ -]/g, ""), sentence: around(match.index, match.index + match[0].length).sentence });
+    }
     }
   }
   return facts;

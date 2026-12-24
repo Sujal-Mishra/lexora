@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from "n
 import { join, dirname, basename, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { NativeOcrError, NATIVE_TESSERACT, parseNativeTsv, runNativeCommand } from "../dist/services/nativeTesseract.js";
+import { textFault } from "../dist/services/textQuality.js";
 import { OCR_LIMITS, OcrProcessingError, processDocumentOcr } from "../dist/services/ocrService.js";
 
 // All fixtures are generated in memory, never from user, court or client documents.
@@ -290,4 +291,25 @@ test("pinned model checksum mismatch fails closed, even with correct declared by
     if(saved===undefined)delete process.env.OCR_TESSDATA_DIR;else process.env.OCR_TESSDATA_DIR=saved;
     if(existsSync(forged))unlinkSync(forged);rmdirSync(temporary);
   }
+});
+
+test("spots text layers that do not say what the page shows", () => {
+  const good = ["The petitioner was appointed on 12.03.2016 as a clerk in the office of the respondent and has served without a break since then.",
+    "3. Sri. B. K. Rao S/o. Late M. N. Rao, Aged about 50 years, R/o. No. 14, 2nd Cross, Station Road, Mysuru - 570001. 4. Smt. A. Devi W/o. R. Das, Aged 41 years",
+    "याचिकाकर्ता ने दिनांक 12.03.2016 को आवेदन प्रस्तुत किया था और न्यायालय ने उसे स्वीकार किया है तथा आदेश पारित किया गया।", "Page 3 of 9", ""];
+  for (const text of good) assert.equal(textFault(text), undefined, text);
+  assert.equal(textFault("! \"#$%&' ()*+ ,-./ 0123 !! \"\"# $$% &&' ((( )*+ ,,- ./0 %%$ #\"! '&% *)( +,- /.- $#\" !!\" ##$ %&' ()* +,-"), "symbols");
+  assert.equal(textFault("I N T H E H I G H C O U R T O F B O M B A Y A T G O A W R I T P E T I T I O N"), "spaced");
+  assert.equal(textFault("The Session s Ju dge, Sou t h Sik k im at Nam ch i. By t h e im pu gn ed Ju dgm en t , t h e Appellan t h as been con vict ed"), "spaced");
+  assert.equal(textFault("izkFkhZ us vkosnu U;k;ky; esa is'k fd;k gS vkSj vfHk;qDr dks tekur ij fjgk djus dk vkns'k fn;k x;k gS"), "legacy-hindi");
+});
+test("reads the page image when the text layer is scrambled", async () => {
+  // Drawn as text, so the picture shows the same symbols; what matters is that the layer is not trusted.
+  const scrambled = ["! # $ % & ' * + , - . / 0 1 2 3 ! # $ %", "%% && '' ** ++ ,, -- .. // ## $$ !! %%", "$#! %&' *+, -./ !#$ %&* +,- ./# $%&"];
+  const result = await processDocumentOcr(pdf([{ lines: textLines }, { lines: scrambled }]), "mixed.pdf");
+  assert.equal(result.pageResults[0].source, "text-layer"); assert.notEqual(result.pageResults[1].source, "text-layer");
+});
+test("long digital documents are read, and only pages needing recognition count towards the scan limit", async () => {
+  const result = await processDocumentOcr(pdf(Array.from({ length: OCR_LIMITS.ocrPages + 40 }, () => ({ lines: textLines }))), "long.pdf");
+  assert.equal(result.pages, OCR_LIMITS.ocrPages + 40); assert.ok(result.pageResults.every(page => page.source === "text-layer"));
 });

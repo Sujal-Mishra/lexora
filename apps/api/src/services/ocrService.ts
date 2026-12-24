@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { NativeOcrError, NativeTesseractSession, type NativeTextResult } from "./nativeTesseract.js";
+import { textFault } from "./textQuality.js";
 import { configuredProvider, RemoteOcrSession, REMOTE_LIMITS, type OcrProvider } from "./remoteOcr.js";
 import type { PDFPageProxy } from "pdfjs-dist";
 import type { LegalProvision } from "../types.js";
@@ -25,7 +26,9 @@ export class OcrProcessingError extends Error {
 
 export const OCR_LIMITS = Object.freeze({
   bytes: 25 * 1024 * 1024,
-  pages: 60,
+  /** Whole document. Only pages that must be recognised from an image count towards ocrPages. */
+  pages: 300,
+  ocrPages: 60,
   pixels: 12_000_000,
   maxDimension: 8000,
   maxPdfDimension: 20_000,
@@ -278,7 +281,7 @@ async function runExtraction(buffer: Buffer, format: Format, report: Progress, p
   const pages: OcrPageResult[] = [];
   const warnings: string[] = [];
   let activePage = 1;
-  let pageCount = 1;
+  let pageCount = 1, recognised = 0;
   async function recognize(data: Buffer): Promise<OcrPageResult> {
     report(15 + Math.floor(65 * (activePage - 1) / pageCount), "Recognizing page " + activePage + " of " + pageCount + (provider==="remote"?" with hosted OCR.":" locally."));
     const native = await requestNativeOcr(data);
@@ -318,7 +321,7 @@ async function runExtraction(buffer: Buffer, format: Format, report: Progress, p
         }
         pageCount = document.numPages;
         if (!Number.isSafeInteger(pageCount) || pageCount < 1) fail("OCR_INVALID_FILE", "The PDF has no valid pages.");
-        if (pageCount > OCR_LIMITS.pages) fail("OCR_TOO_MANY_PAGES", "The PDF exceeds the 60-page OCR limit.");
+        if (pageCount > OCR_LIMITS.pages) fail("OCR_TOO_MANY_PAGES", "The PDF exceeds the 300-page limit.");
         const imageOps = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject,
           OPS.paintImageXObjectRepeat, OPS.paintInlineImageXObjectGroup, OPS.paintImageMaskXObject]);
         for (activePage = 1; activePage <= pageCount; activePage++) {
@@ -328,11 +331,14 @@ async function runExtraction(buffer: Buffer, format: Format, report: Progress, p
             const text = await pageText(page);
             // A short native layer may consist only of a page number or stamp on a scanned image.
             const enoughNative = text.replace(/[^\p{L}\p{N}]/gu, "").length >= 40;
-            const shouldOcr = !useful(text) || (!enoughNative && (await page.getOperatorList()).fnArray.some((op) => imageOps.has(op)));
+            // The layer can also be present but wrong: broken fonts store text nobody can read.
+            const fault = textFault(text);
+            const shouldOcr = Boolean(fault) || !useful(text) || (!enoughNative && (await page.getOperatorList()).fnArray.some((op) => imageOps.has(op)));
             if (!shouldOcr) {
               pushPage(pages, { page: activePage, source: "text-layer", text, confidence: null });
               continue;
             }
+            if (++recognised > OCR_LIMITS.ocrPages) fail("OCR_TOO_MANY_PAGES", "The PDF has more than 60 scanned or unreadable pages. Split it and upload the parts.");
             const base = page.getViewport({ scale: 1 });
             if (!Number.isFinite(base.width) || !Number.isFinite(base.height) || base.width <= 0 || base.height <= 0 ||
                 base.width > OCR_LIMITS.maxPdfDimension || base.height > OCR_LIMITS.maxPdfDimension) {
@@ -352,11 +358,12 @@ async function runExtraction(buffer: Buffer, format: Format, report: Progress, p
                 canvasContext: ctx as unknown as CanvasRenderingContext2D, viewport,
                 annotationMode: AnnotationMode.DISABLE, background: "white" }).promise;
               const extracted = await recognize(provider==="remote"?remoteRaster(canvas):canvas.toBuffer("image/png"));
-              if (extracted.source === "empty" && useful(text)) {
+              if (extracted.source === "empty" && useful(text) && !fault) {
                 warnings.push("OCR returned no readable text on page " + activePage + "; the available native text was retained.");
                 pushPage(pages, { page: activePage, source: "text-layer", text, confidence: null });
               } else {
                 if (extracted.source === "empty") warnings.push("Page " + activePage + " contained no readable text.");
+                if (fault) warnings.push("Page " + activePage + " had an unreadable text layer and was read from its image.");
                 pushPage(pages, extracted);
               }
             } finally {

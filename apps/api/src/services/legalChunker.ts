@@ -103,7 +103,7 @@ export const APPROXIMATE_TOKEN_COUNTER: TokenCounter = Object.freeze({
   },
 });
 const MAX_SOURCE_UNITS = 1_000_000;
-const MAX_PAGES = 60;
+const MAX_PAGES = 300;
 const MAX_DOCUMENT_ID_LENGTH = 512;
 const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
 

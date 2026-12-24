@@ -12,6 +12,8 @@ const conflicts = (...docs) => analyseMatter(docs).conflicts();
 test("Indian date formats, day first, and impossible dates", () => {
   assert.deepEqual(isos("on 12.03.2023, 05/04/2023 and 7-6-2022"), ["2023-03-12", "2023-04-05", "2022-06-07"]);
   assert.deepEqual(isos("12th March, 2023; 3 rd day of April 2023; March 9, 2021; 2020-01-31"), ["2023-03-12", "2023-04-03", "2021-03-09", "2020-01-31"]);
+  assert.deepEqual(isos("04. 04.10.2016 None appears"), ["2016-10-04"]); assert.deepEqual(isos("on 17.02.2021/18.02.2021, the"), ["2021-02-17", "2021-02-18"]);
+  assert.deepEqual(isos("THE 13™ DAY OF JULY, 2024; 31° day of March 2021; 15\" DAY OF APRIL, 2016; 4thOctober, 2021"), ["2024-07-13", "2021-03-31", "2016-04-15", "2021-10-04"]);
   assert.deepEqual(isos("in February 2015"), ["2015-02"]);
   assert.deepEqual(isos("31.02.2023 and 45/01/2023"), []);
   assert.deepEqual(isos("Civil Appeal No. 12/3/2023/A and W.P. 1067 of 1992"), []);
@@ -126,4 +128,21 @@ test("judgment text leaves out editorial headnotes", () => {
   assert.equal(docketNumber(pages[0]), "Civil Appeal No. 12 of 2021"); assert.deepEqual(judgmentBody(["no marker"]), []);
   for (const line of ["The following Judgment of the Court was delivered:", "The Judgments* of the Court were delivered by", "The following Judgment and order of the Court were delivered :", "The Order of the Court was passed by"])
     assert.deepEqual(judgmentBody(["Editor summary\n" + line + "\n1. Leave granted."]), [{ page: 1, text: "1. Leave granted." }], line);
+});
+test("court orders in one case do not contradict each other because of headings, stamps or counsel", () => {
+  const order = (id, date, signed, stamp, counsel, body) => doc(id, `$~12\n* IN THE HIGH COURT OF DELHI\n+ W.P.(C) 12/2024\nThrough: ${counsel}, Advocates.\nCORAM:\nHON'BLE MR. JUSTICE A. B. RAO\nO R D E R\n% ${date}\n${body}\nA. B. RAO, J\n${signed}\nThis is a digitally signed order.\nThe Order is downloaded from the DHC Server on ${stamp} at 12:58:31`);
+  const a = order("a", "20.08.2024", "AUGUST 20, 2024", "23/08/2024", "Mr. Rajeev Agarwal", "1. List on 26.09.2024."), b = order("b", "30.08.2024", "AUGUST 30, 2024", "03/09/2024", "Mr. Rajeev Aggarwal", "1. List on 26.10.2024.");
+  assert.deepEqual(conflicts(a, b), []);
+  const events = analyseMatter([a]).timeline();
+  assert.ok(!events.some(event => event.date === "2024-08-23")); assert.equal(events.find(event => event.date === "2024-08-20").label, "Order or judgment");
+  for (const event of events) for (const s of event.sources) assert.equal(a.pages[0].text.slice(s.start, s.end), s.quote);
+  // The same slips in what the documents say about the case are still raised.
+  const claim = (id, date, name) => doc(id, `The accident took place on ${date} near Shivaji Chowk. The deceased Mr. ${name} was riding a scooter.`);
+  assert.deepEqual(conflicts(claim("c", "20.08.2023", "Rajeev Agarwal"), claim("d", "30.08.2023", "Rajeev Aggarwal")).map(c => c.kind).sort(), ["date", "name"]);
+});
+test("a stamp in the middle of a sentence does not break it, and a cut-off sentence is not a denial's opposite", () => {
+  const text = "The shop was sealed by the\nSigning Date:11.06.2024 14:20:12\ncorporation on 12.03.2023 for unpaid tax.";
+  const [fact, ...more] = extractFacts(doc("a", text)).dates;
+  assert.equal(fact.iso, "2023-03-12"); assert.deepEqual(more, []); assert.equal(fact.sentence.quote, text);
+  assert.deepEqual(conflicts(doc("a", "The Court repeatedly asked the petitioner to avail the appellate remedy which counsel for the petitioner"), doc("b", "The Court repeatedly asked the petitioner to avail the appellate remedy which counsel for the petitioner refused to accept.")), []);
 });

@@ -67,7 +67,7 @@ const formatRupees = (value: number) => "₹" + value.toLocaleString("en-IN");
 // Things that normally happen once, so two dates for one of them deserve a look.
 const ONCE: Partial<Record<Topic, number>> = { birth: 0.3, death: 0.35, incident: 0.35, fir: 0.4, arrest: 0.45, chargesheet: 0.45, agreement: 0.45, cheque: 0.45, dishonour: 0.45, notice: 0.45, termination: 0.45, delivery: 0.5, loan: 0.5, marriage: 0.35, examination: 0.4, registration: 0.5 };
 // Things that happen many times in one matter: only a date that is one slip away is worth raising.
-const REPEATED: readonly Topic[] = ["order", "filing", "payment", "letter", "notification", "report", "meeting", "service", "statement", "application", "auction", "effect", "bail", "hearing", "validity", "other"];
+const REPEATED: readonly Topic[] = ["order", "filing", "payment", "letter", "notification", "report", "meeting", "service", "statement", "application", "auction", "effect", "bail", "validity", "other"];
 // Tuned on 300 public judgments and checked on others: dates one slip apart need far less shared wording than unrelated dates.
 const SLIP = { onceFactor: 0.4, amountFactor: 0.3, otherTopic: 0.3, repeated: 0.15, inside: 0.3, sharedWords: 2 };
 /** One digit wrong, two neighbouring digits swapped, or day and month exchanged. */
@@ -181,7 +181,7 @@ const NEGATION = /\b(?:not|never|no(?!s?\b\.? ?:? ?[\dA-Z])|nor|neither|denie[sd
 function statementConflicts(facts: readonly CaseFacts[], similarity: Similarity): Conflict[] {
   const usable = facts.flatMap(item => item.sentences).filter(sentence => sentence.plain.length >= 25 && sentence.plain.length <= 400
     // Questions and issues framed for decision assert nothing.
-    && !/\?\s*$|\bwhether\b/i.test(sentence.plain)
+    && !/\?\s*$|\bwhether\b/i.test(sentence.plain) && !/\bCORAM\b|\bThrough\b/.test(sentence.plain)
     // Page headers and citation lists are mostly capitals and numbers, not statements.
     && (sentence.plain.match(/(?<![\p{L}.])\p{Ll}{2,}/gu)?.length ?? 0) >= 4);
   const postings = new Map<string, Sentence[]>();
@@ -193,7 +193,8 @@ function statementConflicts(facts: readonly CaseFacts[], similarity: Similarity)
     const candidates = new Set(rare.flatMap(word => { const list = postings.get(word) ?? []; return list.length > 400 ? [] : list; }));
     let best: { sentence: Sentence; both: number } | undefined;
     for (const sentence of candidates) {
-      if (sentence.documentId === denial.documentId) continue;
+      // Text cut off at a page end can lose the very word that makes it a denial.
+      if (sentence.documentId === denial.documentId || !/[.।;:!"'”’)]\s*$/.test(sentence.plain)) continue;
       const { both, shared } = similarity.compare(sentence.plain, denial.plain);
       if (shared >= 3 && both >= 0.55 && both > (best?.both ?? 0)) best = { sentence, both };
     }
@@ -228,6 +229,8 @@ export function findConflicts(facts: readonly CaseFacts[]): Conflict[] {
   const similarity = new Similarity(facts.flatMap(item => item.sentences));
   const conflicts: Conflict[] = [];
   const dates = facts.flatMap(item => item.dates).filter(fact => fact.precision === "day");
+  // Two orders that are both in the folder are two orders, not one date typed wrongly.
+  const present = new Set(dates.filter(fact => fact.topic === "own").map(fact => fact.iso));
   for (const [topic, threshold] of Object.entries(ONCE)) {
     conflicts.push(...group(differing(byTopic(dates, topic), fact => fact.iso, (a, b) => {
       const reference = sameReference(a.sentence, b.sentence), left = action(a), right = action(b);
@@ -243,7 +246,7 @@ export function findConflicts(facts: readonly CaseFacts[]): Conflict[] {
   }
   for (const topic of REPEATED) {
     conflicts.push(...group(differing(byTopic(dates, topic), fact => fact.iso, (a, b) => {
-      if (!oneSlipApart(a.iso, b.iso) || topic === "order" && !sameCourt(court(a), court(b)) || sameReference(a.sentence, b.sentence) === null) return false;
+      if (!oneSlipApart(a.iso, b.iso) || topic === "order" && (!sameCourt(court(a), court(b)) || present.has(a.iso) && present.has(b.iso)) || sameReference(a.sentence, b.sentence) === null) return false;
       const { score, shared } = similarity.compare(nearby(a), nearby(b));
       return score >= SLIP.repeated && shared >= SLIP.sharedWords;
     }), fact => formatDate(fact.iso), { kind: "date", label: topicLabel(topic) + " date", note: "These dates are one slip apart in similar passages, which can be a typing or scanning error." }));
@@ -267,7 +270,7 @@ export function findConflicts(facts: readonly CaseFacts[]): Conflict[] {
     return score >= SLIP.otherTopic && shared >= 3;
   }), fact => formatRupees(fact.rupees), { kind: "amount", label: "Similar amounts", note: "These amounts differ by one digit or a swapped pair in similar passages." }).filter(item => !item.sides.every(side => known.has(side.value))));
   const names = facts.flatMap(item => item.names);
-  const unique = [...new Map(names.map(fact => [fact.sentence.documentId + "|" + fact.name, fact])).values()].slice(0, 1500);
+  const unique = [...new Map(names.filter(fact => !fact.counsel).map(fact => [fact.sentence.documentId + "|" + fact.name, fact])).values()].slice(0, 1500);
   conflicts.push(...group(differing(unique, fact => fact.name, (a, b) => similarNames(a.name, b.name)), fact => fact.name,
     { kind: "name", label: "Similar names", note: "This may be one person spelled two ways, or two different people." }));
   const children = names.filter(fact => fact.parent).slice(0, 1500);
