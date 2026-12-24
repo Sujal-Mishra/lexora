@@ -22,7 +22,7 @@ export default {
     if(process.env.LEXORA_DEVELOPER_ACCOUNTS) process.env.LEXORA_DEVELOPER_ACCOUNTS=process.env.LEXORA_DEVELOPER_ACCOUNTS.trim();
     // Uploads remain closed unless the exact hosted queue and worker have
     // passed real synthetic proof and the release operator opted in.
-    for(const name of ["LEXORA_STORAGE_MODE","LEXORA_HOSTED_INGESTION_READY","LEXORA_BLOB_PRIVATE_MARKER","BLOB_READ_WRITE_TOKEN","LEXORA_OCR_QUEUE_ENABLED","LEXORA_OCR_PROVIDER"]){
+    for(const name of ["LEXORA_STORAGE_MODE","LEXORA_HOSTED_INGESTION_READY","LEXORA_BLOB_PRIVATE_MARKER","BLOB_READ_WRITE_TOKEN","LEXORA_OCR_QUEUE_ENABLED","LEXORA_OCR_PROVIDER","LEXORA_RETRIEVAL_ENABLED"]){
       if(process.env[name])process.env[name]=process.env[name]!.trim();
     }
     if(process.env.LEXORA_HOSTED_INGESTION_READY!=="1"||process.env.LEXORA_STORAGE_MODE!=="blob"||process.env.LEXORA_OCR_QUEUE_ENABLED!=="1"||process.env.LEXORA_OCR_PROVIDER!=="remote"){

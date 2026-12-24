@@ -24,6 +24,7 @@ import { z } from "zod";
 import { requireCounsel } from "../middlewares/auth.js";
 import { expandPassage, searchPassages, SemanticQueryUnavailable } from "../services/retrievalSearch.js";
 import { requestReindex,type RetrievalEmbedder } from "../services/retrievalIndex.js";
+import { wakeIndexer } from "../services/hostedWake.js";
 import { getLocalRetrievalEmbedder } from "../services/retrievalEmbeddingRuntime.js";
 import { E5TokenLimitError } from "../services/embeddingService.js";
 // Only trusted server startup wiring may configure the local embedder. No HTTP-provided vectors/metadata.
@@ -75,5 +76,6 @@ searchRoutes.post("/documents/:id/reindex",requireCounsel,async c=>{
   const id=uuid.safeParse(c.req.param("id"));
   if(!id.success)return c.json({error:"Document not found"},404);
   const queued=await requestReindex(c.get("tenantId"),id.data);
+  if(queued)await wakeIndexer("reindex:"+id.data+":"+Date.now(),new Date());
   return queued?c.json({status:"queued"},202):c.json({error:"Document not found"},404);
 });

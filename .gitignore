@@ -35,3 +35,6 @@ apps/api/uploads/
 .ocr-runtime/
 
 .vercel/
+
+# Search model copied in by the hosted build
+apps/api/.e5-assets/

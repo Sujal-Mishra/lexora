@@ -38,3 +38,22 @@ LEXORA_PROTECTED_PREVIEW=1 LEXORA_OCR_QUEUE_ENABLED=1 node --test apps/api/tests
 15 tests passed, including mocked publish failure, deduped receipt and delayed recovery, strict source/shape validation, actual child/native rasterization with a mock remote provider. Current official Vercel JSON schema validated. These local tests do not establish hosted account Beta entitlement or actual deployed binary function viability.
 
 Required unaliased synthetic preview: inspect build output private trigger + schedule; verify direct external request to worker route denied; upload a synthetic scanned bilingual page/PDF via authenticated preview using isolated database/store scope; verify finalized queued job, provider queue invocation, actual Neon native result and persisted ready state, original bytes private and unchanged; retry duplicate safely, recover an interrupted lease and observe valid scheduler occurrence. Check the exact branch/host and verify remaining data counts. Do not process real legal documents or enable live upload until verified.
+
+## Search indexing (hosted)
+
+Reading a document queues it in `retrieval_indexes` within the same transaction. After each read, and on every 30-minute recovery wake, the OCR consumer checks that table and wakes a separate private function, `api/search-queue.ts`, through the topic `lexora-index-wake-v1`. Messages carry only `{version:1,kind:"index"}`. A reindex request also wakes it.
+
+- One delivery indexes documents for up to 180 seconds of the 300-second limit, then wakes a new function if any are left. A document that does not finish keeps its completed passages and continues in the next run. Progress does not use up its three attempts. Search never shows a document before it is complete, and passages from a different model or chunker are discarded, not mixed.
+- The function runs only when woken. With nothing due it returns before loading the model.
+
+### Setup, once
+
+1. Apply migrations through `0006_matters.sql` to the hosted database (0005 needs the `vector` extension).
+2. With `BLOB_READ_WRITE_TOKEN` for the private store set: `npm run build && node dist/hostedSearchModel.js upload /absolute/e5-assets`. This stores about 135 MB. Only the pinned hashes are accepted, and nothing is written to a public store.
+3. Set `LEXORA_RETRIEVAL_ENABLED=1` for both build and runtime, beside the variables above. The build then downloads and verifies the model into `apps/api/.e5-assets`, and fails if it is missing or altered. With the flag off, the build skips the model and nothing is indexed.
+
+### Size and limits
+
+`excludeFiles` in `vercel.json` drops native libraries for other systems and the embedded test database. Traced locally on macOS, code plus the 135 MB model is about 215 MB for the API and 190 MB for the indexer; the Linux canvas package may differ slightly. The standard limit is 250 MB.
+
+Checked locally: contract tests, a disposable PostgreSQL database, the real model, and an in-memory queue with duplicate deliveries. **Not** checked: a real Vercel build, its actual size, speed and memory there, the Linux binaries, live queue delivery, or Neon. Prove these on the protected preview with synthetic files first.

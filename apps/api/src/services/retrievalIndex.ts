@@ -19,12 +19,22 @@ export function assertVector(value:readonly number[]):number[] {
 type IndexRow=typeof retrievalIndexes.$inferSelect;
 const scope=(j:Pick<IndexRow,"tenantId"|"documentId"|"generation">)=>and(eq(retrievalIndexes.tenantId,j.tenantId),eq(retrievalIndexes.documentId,j.documentId),eq(retrievalIndexes.generation,j.generation));
 const live=(j:IndexRow)=>and(scope(j),eq(retrievalIndexes.status,"running"),eq(retrievalIndexes.leaseToken,j.leaseToken!),sql`${retrievalIndexes.leaseUntil}>clock_timestamp()`);
+const DUE=sql`(${retrievalIndexes.status} in ('queued','retry') and ${retrievalIndexes.nextAttemptAt}<=clock_timestamp() or ${retrievalIndexes.status}='running' and ${retrievalIndexes.leaseUntil}<=clock_timestamp())`;
+const CLAIMABLE=sql`${retrievalIndexes.attempts}<3 and exists(select 1 from documents d where d.id=${retrievalIndexes.documentId} and d.tenant_id=${retrievalIndexes.tenantId} and d.status='ready' and d.deleted_at is null)`;
+/** When the next document can be indexed, or null if none is waiting. Needs no model, so a waker can call it cheaply. */
+export async function nextRetrievalIndexDue():Promise<Date|null>{
+  const [row]=await database().select({due:sql<Date|string|null>`min(case when ${retrievalIndexes.status}='running' then ${retrievalIndexes.leaseUntil} else ${retrievalIndexes.nextAttemptAt} end)`})
+    .from(retrievalIndexes).where(sql`${retrievalIndexes.status} in ('queued','retry','running') and ${CLAIMABLE}`);
+  if(!row?.due)return null;
+  const due=new Date(row.due);if(!Number.isFinite(due.getTime()))throw new Error("INDEX_QUEUE_UNAVAILABLE");
+  return due;
+}
 // No model execution while holding database transaction/locks. Claim one bounded job, then fence all writes.
 export async function claimRetrievalIndex():Promise<IndexRow|null>{
   return database().transaction(async tx=>{
     await tx.execute(sql`update retrieval_indexes set status='failed',lease_token=null,lease_until=null,updated_at=clock_timestamp() where document_id in (select document_id from retrieval_indexes where status='running' and attempts>=3 and lease_until<=clock_timestamp() order by lease_until,document_id limit 100 for update skip locked)`);
     const [job]=await tx.select().from(retrievalIndexes)
-      .where(sql`(${retrievalIndexes.status} in ('queued','retry') and ${retrievalIndexes.nextAttemptAt}<=clock_timestamp() or ${retrievalIndexes.status}='running' and ${retrievalIndexes.leaseUntil}<=clock_timestamp()) and ${retrievalIndexes.attempts}<3 and exists(select 1 from documents d where d.id=${retrievalIndexes.documentId} and d.tenant_id=${retrievalIndexes.tenantId} and d.status='ready' and d.deleted_at is null)`)
+      .where(sql`${DUE} and ${CLAIMABLE}`)
       .orderBy(retrievalIndexes.nextAttemptAt,retrievalIndexes.documentId).limit(1).for("update",{skipLocked:true});
     if(!job)return null;
     const [claimed]=await tx.update(retrievalIndexes).set({status:"running",attempts:job.attempts+1,leaseToken:randomUUID(),leaseUntil:sql`clock_timestamp()+interval '180 seconds'`,updatedAt:sql`clock_timestamp()`}).where(scope(job)).returning();
@@ -36,7 +46,12 @@ async function fail(j:IndexRow){
 }
 /** Party lists in court files make many short passages, so a long document can need several thousand. */
 const MAX_PASSAGES=4000;
-export async function runOneRetrievalIndex(embedder:RetrievalEmbedder,timeLimitMs=120_000):Promise<"idle"|"indexed"|"retry"|"obsolete">{
+/**
+ * Index one waiting document. When the time limit passes first, the finished passages are saved and the
+ * document goes back in the queue ("partial"), so a long file is completed over several short runs.
+ * Search reads only 'ready' indexes, so a half-finished document never appears in results.
+ */
+export async function runOneRetrievalIndex(embedder:RetrievalEmbedder,timeLimitMs=120_000):Promise<"idle"|"indexed"|"partial"|"retry"|"obsolete">{
   if(!embedder.modelId||!embedder.revision||!embedder.quantization||!embedder.embeddingSpace||!embedder.tokenCounter.id||embedder.tokenCounter.id==="lexora-unicode-estimate-v1")throw new Error("INVALID_EMBEDDER_METADATA");
   const job=await claimRetrievalIndex();if(!job)return "idle";
   const started=Date.now();
@@ -47,25 +62,32 @@ export async function runOneRetrievalIndex(embedder:RetrievalEmbedder,timeLimitM
     const chunked=chunkLegalDocument(pages,{documentId:job.documentId,tokenCounter:embedder.tokenCounter,maxTokens:384,targetTokens:256});
     if(chunked.requiresTokenizerVerification)throw new Error("TOKENIZER_UNVERIFIED");
     if(chunked.children.length>MAX_PASSAGES||chunked.parents.length>MAX_PASSAGES)throw new Error("INDEX_LIMIT");
+    // Passages saved by an earlier run count only if the same model and chunker made them.
+    const saved=job.sourceRevision===chunked.sourceRevision&&job.chunkerVersion===chunked.version&&job.counterId===chunked.counterId&&
+      job.modelId===embedder.modelId&&job.modelRevision===embedder.revision&&job.quantization===embedder.quantization&&job.embeddingSpace===embedder.embeddingSpace;
+    const done=new Set(saved?(await database().select({id:retrievalChildren.id}).from(retrievalChildren)
+      .where(and(eq(retrievalChildren.tenantId,job.tenantId),eq(retrievalChildren.documentId,job.documentId),eq(retrievalChildren.generation,job.generation)))).map(c=>c.id):[]);
+    const waiting=chunked.children.filter(c=>!done.has(c.id));
     const vectors:number[][]=[];
     let renewed=started;
-    for(let i=0;i<chunked.children.length;i+=8){
-      if(Date.now()-started>timeLimitMs)throw new Error("INDEX_TIME_LIMIT");
+    for(let i=0;i<waiting.length;i+=8){
+      // At least one batch per run, so every run moves the document forward.
+      if(i&&Date.now()-started>timeLimitMs)break;
       if(Date.now()-renewed>45_000){
         const [held]=await database().update(retrievalIndexes).set({leaseUntil:sql`clock_timestamp()+interval '180 seconds'`}).where(live(job)).returning({id:retrievalIndexes.documentId});
         if(!held)return "obsolete";
         renewed=Date.now();
       }
-      const batch=chunked.children.slice(i,i+8);
+      const batch=waiting.slice(i,i+8);
       const output=await embedder.embedDocuments(batch.map(c=>c.embeddingText));
       if(output.length!==batch.length)throw new Error("INVALID_EMBEDDING_COUNT");
       vectors.push(...output.map(assertVector));
-      if(Date.now()-started>timeLimitMs)throw new Error("INDEX_TIME_LIMIT");
     }
+    const finishedAll=vectors.length===waiting.length;
     const common={tenantId:job.tenantId, documentId:job.documentId, generation:job.generation};
     const parents=chunked.parents.map(p=>({...common,id:p.id,ordinal:p.ordinal,spans:p.spans,headings:p.headings}));
     const terms:typeof retrievalTerms.$inferInsert[]=[];
-    const children=chunked.children.map((c,i)=>{
+    const children=waiting.slice(0,vectors.length).map((c,i)=>{
       if(readSourceSpans(pages,c.spans)!==c.text)throw new Error("SOURCE_SPAN_MISMATCH");
       const {termCount,frequencies}=termFrequencies(c.text);
       for(const term of frequencies)terms.push({...common,childId:c.id,...term});
@@ -78,12 +100,16 @@ export async function runOneRetrievalIndex(embedder:RetrievalEmbedder,timeLimitM
       if(!doc)return "obsolete";
       const [active]=await tx.select({id:retrievalIndexes.documentId}).from(retrievalIndexes).where(live(job)).for("update");
       if(!active)return "obsolete";
-      for(let i=0;i<parents.length;i+=100)await tx.insert(retrievalParents).values(parents.slice(i,i+100));
+      if(!saved)await tx.delete(retrievalParents).where(and(eq(retrievalParents.tenantId,job.tenantId),eq(retrievalParents.documentId,job.documentId),eq(retrievalParents.generation,job.generation)));
+      if(!saved)for(let i=0;i<parents.length;i+=100)await tx.insert(retrievalParents).values(parents.slice(i,i+100));
       for(let i=0;i<children.length;i+=50)await tx.insert(retrievalChildren).values(children.slice(i,i+50));
       for(let i=0;i<terms.length;i+=500)await tx.insert(retrievalTerms).values(terms.slice(i,i+500));
-      const [finished]=await tx.update(retrievalIndexes).set({status:"ready",leaseUntil:null,leaseToken:null,sourceRevision:chunked.sourceRevision,chunkerVersion:chunked.version,counterId:chunked.counterId,modelId:embedder.modelId,modelRevision:embedder.revision,quantization:embedder.quantization,embeddingSpace:embedder.embeddingSpace,updatedAt:sql`clock_timestamp()`}).where(live(job)).returning();
+      const [finished]=await tx.update(retrievalIndexes).set({
+        // Progress is not a failed attempt: only runs that end without saving anything count towards the three.
+        ...(finishedAll?{status:"ready"}:{status:"queued",attempts:job.attempts-1,nextAttemptAt:sql`clock_timestamp()`}),
+        leaseUntil:null,leaseToken:null,sourceRevision:chunked.sourceRevision,chunkerVersion:chunked.version,counterId:chunked.counterId,modelId:embedder.modelId,modelRevision:embedder.revision,quantization:embedder.quantization,embeddingSpace:embedder.embeddingSpace,updatedAt:sql`clock_timestamp()`}).where(live(job)).returning();
       if(!finished)throw new Error("INDEX_LEASE_LOST");
-      return "indexed";
+      return finishedAll?"indexed":"partial";
     });
   }catch{await fail(job);return "retry";}
 }
