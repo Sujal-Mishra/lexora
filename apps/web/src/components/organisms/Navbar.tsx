@@ -1,12 +1,13 @@
 import React, { useState } from "react";
 import { NavLink, Link, useLocation, useNavigate } from "react-router-dom";
-import { LayoutDashboard, FolderOpen, BookOpen, Search, Building2, Settings, LogOut, Menu, X, Plus, ArrowUpRight, FilePenLine } from "lucide-react";
+import { LayoutDashboard, FolderOpen, BookOpen, Search, Building2, Settings, LogOut, Menu, X, Plus, ArrowUpRight, FilePenLine, Briefcase } from "lucide-react";
 import { useAuth } from "../../services/AuthContext";
 import { authApi } from "../../services/authApi";
 
 const workspaceLinks = [
   { label: "Overview", path: "/", icon: LayoutDashboard },
   { label: "Documents", path: "/documents", icon: FolderOpen },
+  { label: "Matters", path: "/matters", icon: Briefcase },
   { label: "Intelligence briefs", path: "/summary", icon: BookOpen },
   { label: "Drafts", path: "/drafts", icon: FilePenLine },
   { label: "Search", path: "/search", icon: Search },

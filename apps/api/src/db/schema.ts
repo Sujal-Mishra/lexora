@@ -12,6 +12,7 @@ import {
   customType,
   unique,
   foreignKey,
+  primaryKey,
 } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
 
@@ -380,4 +381,46 @@ export const retrievalTerms = pgTable("retrieval_terms", {
   childFk: foreignKey({name:"retrieval_term_child_fk",columns:[t.tenantId,t.documentId,t.generation,t.childId],foreignColumns:[retrievalChildren.tenantId,retrievalChildren.documentId,retrievalChildren.generation,retrievalChildren.id]}).onDelete("cascade"),
   termIdx: index("retrieval_term_lookup_idx").on(t.tenantId,t.term),
   positive: check("retrieval_term_tf_ck",sql`${t.tf} > 0`),
+}));
+
+
+// Matters group a chamber's documents by case. Timelines and conflicts are computed
+// from the current extraction, never stored, so they cannot go stale.
+// created_by and reviewed_by are set from the session and carry no foreign key: one would stop a chamber being deleted.
+export const matters = pgTable("matters", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  createdBy: uuid("created_by").notNull(),
+  title: varchar("title", { length: 300 }).notNull(),
+  caseNumber: varchar("case_number", { length: 150 }),
+  courtName: varchar("court_name", { length: 255 }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => ({
+  scope: unique("matters_tenant_id_unique").on(t.tenantId, t.id),
+  updated: index("matters_tenant_updated_idx").on(t.tenantId, t.updatedAt),
+}));
+export const matterDocuments = pgTable("matter_documents", {
+  tenantId: uuid("tenant_id").notNull(),
+  matterId: uuid("matter_id").notNull(),
+  documentId: uuid("document_id").notNull(),
+  addedAt: timestamp("added_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => ({
+  once: primaryKey({ name: "matter_documents_pk", columns: [t.matterId, t.documentId] }),
+  matter: foreignKey({ name: "matter_documents_matter_fk", columns: [t.tenantId, t.matterId], foreignColumns: [matters.tenantId, matters.id] }).onDelete("cascade"),
+  document: foreignKey({ name: "matter_documents_document_fk", columns: [t.tenantId, t.documentId], foreignColumns: [documents.tenantId, documents.id] }).onDelete("cascade"),
+  byDocument: index("matter_documents_document_idx").on(t.tenantId, t.documentId),
+}));
+/** Counsel's decision on a possible conflict. The key covers its values and sources, so new evidence reopens it. */
+export const matterConflictReviews = pgTable("matter_conflict_reviews", {
+  tenantId: uuid("tenant_id").notNull(),
+  matterId: uuid("matter_id").notNull(),
+  conflictKey: varchar("conflict_key", { length: 64 }).notNull(),
+  state: varchar("state", { length: 12 }).notNull(),
+  reviewedBy: uuid("reviewed_by").notNull(),
+  reviewedAt: timestamp("reviewed_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => ({
+  once: primaryKey({ name: "matter_conflict_reviews_pk", columns: [t.matterId, t.conflictKey] }),
+  matter: foreignKey({ name: "matter_conflict_reviews_matter_fk", columns: [t.tenantId, t.matterId], foreignColumns: [matters.tenantId, matters.id] }).onDelete("cascade"),
+  stateCheck: check("matter_conflict_reviews_state_ck", sql`${t.state} IN ('confirmed','dismissed')`),
 }));

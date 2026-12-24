@@ -1,5 +1,18 @@
 # Public precedent preview, isolated from Lexora chambers
 
+> **Update, December 2026.** Signed-in chambers can now search this corpus through `/api/precedents` (see `src/routes/precedents.ts`).
+> The corpus still has its own database, set by `LEXORA_PRECEDENT_DATABASE_URL`, and the store refuses any database holding chambers tables.
+> Queries are not stored. The standalone preview described below still works. To build the corpus:
+>
+> 1. Create an empty database with pgvector available, for example `createdb lexora_precedents`.
+> 2. Download `metadata/parquet/year=<year>/metadata.parquet` from the dataset as `<year>.parquet`.
+> 3. `python scripts/precedent-manifest.py --metadata-dir <dir> --years 2023 2024 2025 --per-year 70 --output manifest.json`
+> 4. `npm run precedents:ingest -- --manifest manifest.json --pdf-dir <dir>`. It can be stopped and rerun.
+>
+> The manifest is a repeatable sample, not a relevance selection. Only the court's own text is indexed. Judgments whose
+> starting line cannot be found are skipped, because headnotes would otherwise be mistaken for the judgment.
+
+
 This additive MVP is **not mounted in the private Lexora API**, has no live deploy, no private tenant database credentials, and is disabled unless `LEXORA_PUBLIC_PRECEDENT_ENABLED=1`. It uses a separate PostgreSQL WASM/pgvector store in-memory or in an explicitly designated absolute dedicated local data directory. It rejects a database containing private chambers/documents tables. No private source, text, embeddings, account, or database query crosses the boundary. This is a preview—not a hosted corpus service or a legal authority assessment.
 
 ## Corpus and source verification

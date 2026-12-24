@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import type { PGlite } from "@electric-sql/pglite";
+import { openPglite, openPostgres, type PrecedentDb } from "./database.js";
 import { chunkLegalDocument,readSourceSpans,type PageSpan,type ChunkPage } from "../services/legalChunker.js";
 import { citationKeys, normalizeSearchText, lexicalTerms, termFrequencies } from "../services/retrievalLexical.js";
 import type { RetrievalEmbedder } from "../services/retrievalIndex.js";
@@ -10,6 +10,7 @@ import { sourceInput, searchInput, type PublicSearch } from "./types.js";
 const sha=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const neutralKey=(s:string)=>normalizeSearchText(s).replace(/[^\p{L}\p{N}]/gu,"");
 const ID=/^[a-f0-9]{64}$/;
+const MAX_CASE_CHUNKS=1000;
 type Ranked={id:string;score:number};
 type Row={id:string;edition_id:string;text:string;spans:PageSpan[];pages:ChunkPage[];title:string;country:string;jurisdiction:string;court:string;bench:string;bench_status:string;court_level:string;decision_year:number;decision_date:Date|string;neutral_citation:string;case_id:string;reporter_citation:string|null;language:string;statutes:unknown;topics:unknown;source_url:string;official_url:string|null;dataset_url:string;metadata_url:string;source_sha256:string;text_sha256:string;source_edition:string;source_accessed_at:Date|string;license:string;attribution:string;total_source_pages:number;source_coverage:string;collection:string;case_key:string};
 const NOTE="Selected source editions only; no completeness, current precedential status, subsequent history, or legal advice. Verify original judgment and applicable law.";
@@ -25,14 +26,12 @@ function evidence(row:Row){
     text:row.text,spans:row.spans,source:{url:row.source_url,officialUrl:row.official_url,datasetUrl:row.dataset_url,metadataUrl:row.metadata_url,sha256:row.source_sha256,textSha256:row.text_sha256,edition:row.source_edition,accessedAt:row.source_accessed_at,license:row.license,attribution:row.attribution,totalSourcePages:row.total_source_pages,coverage:row.source_coverage}};
 }
 export class PublicPrecedentStore {
-  private constructor(private readonly db:PGlite, private readonly collection:"dattam_aws_sci"|"synthetic"){}
-  /** Dedicated local database; no private DB driver, DATABASE_URL or network credentials. */
-  static async open(options:{directory?:string;synthetic?:boolean}={}):Promise<PublicPrecedentStore>{
+  private constructor(private readonly db:PrecedentDb, private readonly collection:"dattam_aws_sci"|"synthetic"){}
+  /** Dedicated corpus database only: embedded PGlite, or a separate PostgreSQL database that holds no chambers tables. */
+  static async open(options:{directory?:string;connectionString?:string;synthetic?:boolean}={}):Promise<PublicPrecedentStore>{
     if(process.env.LEXORA_PUBLIC_PRECEDENT_ENABLED!=="1")throw new Error("Public precedent preview disabled");
     if(options.directory&&!isAbsolute(options.directory))throw new Error("Absolute dedicated corpus directory required");
-    const {PGlite}=await import("@electric-sql/pglite");
-    const {vector}=await import("@electric-sql/pglite-pgvector");
-    const db=await PGlite.create(options.directory||"memory://",{extensions:{vector}});
+    const db=options.connectionString?openPostgres(options.connectionString):await openPglite(options.directory);
     try{
       const {rows}=await db.query<{private_schema:boolean;public_schema:boolean}>(`select to_regclass('public.tenants') is not null or to_regclass('public.documents') is not null as private_schema, to_regclass('public.public_precedent_case') is not null as public_schema`);
       if(rows[0].private_schema)throw new Error("Refuse private application database");
@@ -52,7 +51,7 @@ export class PublicPrecedentStore {
     if(current?.withdrawn_at)throw new Error("Withdrawn case cannot be reingested");
     if(current?.active)return {caseKey,editionId,status:"unchanged",chunks:0};
     const chunks=chunkLegalDocument(source.pages,{documentId:editionId,tokenCounter:embedder.tokenCounter,targetTokens:256,maxTokens:384});
-    if(chunks.requiresTokenizerVerification||chunks.children.length===0||chunks.children.length>300)throw new Error("No bounded verified chunks");
+    if(chunks.requiresTokenizerVerification||chunks.children.length===0||chunks.children.length>MAX_CASE_CHUNKS)throw new Error("No bounded verified chunks");
     const vectors:string[]=[];
     for(let i=0;i<chunks.children.length;i+=8){
       const batch=chunks.children.slice(i,i+8), result=await embedder.embedDocuments(batch.map(c=>c.embeddingText));
@@ -81,6 +80,12 @@ export class PublicPrecedentStore {
       }
       return {caseKey,editionId,status:"indexed",chunks:chunks.children.length};
     });
+  }
+  /** Corpus size for the interface; counts only what search can actually return. */
+  async stats(){
+    const {rows}=await this.db.query<{judgments:number;passages:number;fromYear:number|null;toYear:number|null}>(`select count(distinct c.id)::int judgments,count(ch.id)::int passages,min(e.decision_year)::int "fromYear",max(e.decision_year)::int "toYear"
+      from public_precedent_case c join public_precedent_edition e on e.case_key=c.id and e.active left join public_precedent_chunk ch on ch.edition_id=e.id where c.collection=$1 and c.withdrawn_at is null`,[this.collection]);
+    return rows[0];
   }
   async takeDown(caseKey:string,reasonCode:string){
     if(!ID.test(caseKey)||!["rights","privacy","source-withdrawn","verified-error"].includes(reasonCode))throw new Error("Invalid takedown");

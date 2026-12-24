@@ -15,6 +15,8 @@
     "db:studio": "drizzle-kit studio",
     "worker:dev": "tsx src/worker.ts",
     "worker:start": "node dist/worker.js",
+    "worker:local": "tsx src/localWorker.ts",
+    "precedents:ingest": "tsx scripts/ingest-precedents.ts",
     "test:ocr": "npm run build && node --test tests/ocr.synthetic.test.mjs",
     "test:ingestion": "npm run build && node --test tests/ingestion.integration.test.mjs",
     "ocr:check": "tsx scripts/check-native-ocr.ts",
@@ -22,6 +24,7 @@
     "test:e5": "npm run build && node --test tests/legal-chunker.synthetic.test.mjs tests/e5.synthetic.test.mjs tests/retrieval-preflight.test.mjs",
     "retrieval:preflight": "node dist/retrievalPreflight.js",
     "retrieval:index-one": "node dist/retrievalWorker.js",
+    "test:matters": "npm run build && node --test tests/case-analysis.synthetic.test.mjs tests/matters.integration.test.mjs",
     "test:public-precedent": "npm run build && node --test tests/public-precedent.integration.test.mjs"
   },
   "dependencies": {
