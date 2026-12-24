@@ -72,7 +72,7 @@ test("actual browser legal draft, citations, structure, persistence and tenant i
    await page.getByRole("button",{name:"Redo",exact:true}).click();assert.ok(await prose.locator("ul").count()>0);
    await page.getByRole("button",{name:"Undo",exact:true}).click();
    phase="source citation";
-   const sourceText=page.getByLabel("Select source quotation");await sourceText.waitFor();await sourceText.click();await sourceText.press("Control+a");
+   const sourceText=page.getByLabel("Select source quotation");await sourceText.waitFor();await sourceText.click();await sourceText.press("ControlOrMeta+a");
    await page.getByRole("button",{name:"Add citation",exact:true}).click();
    await prose.locator('[data-lexora-citation][data-display="[1]"]').waitFor();
    await page.getByRole("heading",{name:"References",exact:true}).waitFor();

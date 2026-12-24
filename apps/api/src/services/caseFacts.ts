@@ -28,17 +28,19 @@ const TOPICS = {
   loan: ["Loan", /\b(?:loan|sanctioned|disbursed|borrowed)\b|ऋण/gi],
   payment: ["Payment", /\b(?:paid|payment|remitted|transferred|deposited|repaid)\b|भुगतान/gi],
   delivery: ["Delivery", /\b(?:deliver(?:ed|y)|possession|handed over|dispatched)\b|कब्जा/gi],
-  incident: ["Incident", /\b(?:incident|accident|occurrence|assault(?:ed)?|collision|theft|murder(?:ed)?|killed|attack(?:ed)?|stabbed|injured|eloped|missing)\b|घटना|दुर्घटना/gi],
+  incident: ["Incident", /\b(?:incident|accident|occurrence|assault(?:ed)?|collision|theft|murder(?:ed)?|killed|attack(?:ed)?|stabbed|injured|eloped|missing|beat(?:en)?|assaulting|harass(?:ed|ment)|cruelty)\b|घटना|दुर्घटना/gi],
   marriage: ["Marriage", /\b(?:marriage|married|solemni[sz]ed)\b|विवाह|शादी/gi],
-  examination: ["Medical examination", /\b(?:post[- ]?mortem|autopsy|medical(?:ly)? examin(?:ed|ation)|hospitali[sz]ed|admitted to (?:the )?hospital)\b/gi],
-  statement: ["Statement", /\b(?:statements?|deposed|deposition|cross[- ]examin(?:ed|ation)|affidavit)\b|बयान/gi],
+  examination: ["Medical", /\b(?:post[- ]?mortem|autopsy|medical(?:ly)? examin(?:ed|ation)|hospitali[sz](?:ed|ation)|(?:medically )?examined (?:on|at)|admitted (?:to|in|at) (?:[\w.]+ ){0,4}hospital|date of (?:admission|discharge)|discharged from (?:[\w.]+ ){0,4}hospital|operated (?:on|upon)|surgery)\b/gi],
+  statement: ["Statement", /\b(?:statements?|deposed|deposition|affirmed|sworn|cross[- ]examin(?:ed|ation)|affidavit)\b|बयान/gi],
   report: ["Report", /\b(?:reports?|inspection|survey|audit)\b|रिपोर्ट/gi],
   letter: ["Letter", /\b(?:letters?|communications?|e-?mails?|correspondence|representations?|repl(?:y|ied))\b|पत्र/gi],
   notification: ["Notification or circular", /\b(?:notifications?|notified|circulars?|gazette|office memorandum|corrigendum|resolution|government order|scheme)\b|अधिसूचना/gi],
   meeting: ["Meeting", /\b(?:meetings?|minutes)\b|बैठक/gi],
-  service: ["Employment", /\b(?:appoint(?:ed|ment)|promot(?:ed|ion)|joined|retire(?:d|ment)|superannuat(?:ed|ion)|suspended|resign(?:ed|ation)|regulari[sz](?:ed|ation))\b|नियुक्त/gi],
-  registration: ["Registration", /\b(?:registration|certificates?|licen[cs]e)\b|पंजीकरण/gi],
+  service: ["Employment", /\b(?:appoint(?:ed|ment)|promot(?:ed|ion)|joined|joining|retire(?:d|ment)|superannuat(?:ed|ion)|suspended|resign(?:ed|ation)|regulari[sz](?:ed|ation))\b|नियुक्त/gi],
+  registration: ["Registration", /\b(?:registration|certificates?)\b|पंजीकरण/gi],
   auction: ["Tender or auction", /\b(?:auction(?:ed)?|tenders?|bids?|allot(?:ted|ment))\b/gi],
+  validity: ["Validity period", /\b(?:policy|valid (?:from|till|until|up ?to)|validity|expir(?:ed|y|es))\b/gi],
+  document: ["Date on document", /(?!)/g],
   effect: ["Takes effect", /\b(?:with effect from|w\.e\.f\b|came into force|come into force|effective from|appointed date)/gi],
   application: ["Application", /\b(?:applications?|applied|requested|proposal)\b|आवेदन/gi],
   hearing: ["Hearing", /\b(?:hearing|heard|adjourned|listed (?:on|for)|next date)\b|सुनवाई/gi],
@@ -54,7 +56,7 @@ const TOPICS = {
 } as const satisfies Record<string, readonly [string, RegExp]>;
 export type Topic = keyof typeof TOPICS;
 export const topicLabel = (topic: Topic): string => TOPICS[topic][0];
-const DATE_TOPICS: readonly Topic[] = ["birth", "death", "arrest", "fir", "chargesheet", "bail", "cheque", "dishonour", "notice", "agreement", "termination", "loan", "payment", "delivery", "incident", "marriage", "examination", "statement", "report", "letter", "notification", "meeting", "service", "registration", "auction", "effect", "application", "hearing", "order", "filing"];
+const DATE_TOPICS: readonly Topic[] = ["birth", "death", "arrest", "fir", "chargesheet", "bail", "cheque", "dishonour", "notice", "agreement", "termination", "loan", "payment", "delivery", "incident", "marriage", "examination", "statement", "report", "letter", "notification", "meeting", "service", "registration", "auction", "effect", "validity", "application", "hearing", "order", "filing"];
 const AMOUNT_TOPICS: readonly Topic[] = ["cheque", "rent", "deposit", "price", "invoice", "compensation", "loan", "outstanding", "payment"];
 
 /** Same length as the input, so positions carry over. */
@@ -146,7 +148,7 @@ const PERSON = new RegExp(`\\b${TITLE}\\.? +((?:${WORD})(?: +(?:${WORD})){0,3})`
 const CHILD = new RegExp(`((?:${WORD})(?: +(?:${WORD})){0,3}),? *(?:[SsDdWw]/[Oo]\\.?|son of|daughter of|wife of) *(?:${TITLE}\\.? +)*((?:${WORD})(?: +(?:${WORD})){0,3})`, "g");
 /** "accused No. 2 Ramesh Kulkarni", "PW-3, Suresh Patil": a role followed by at least two capitalised words. */
 const ROLE_NAME = new RegExp(`\\b(?:[Aa]ppellant|[Rr]espondent|[Pp]etitioner|[Cc]omplainant|[Aa]ccused|[Pp]laintiff|[Dd]efendant|[Cc]laimant|[Dd]eceased|[Ii]nformant|[Aa]pplicant|[Ww]itness|[Pp]rosecutrix|[Dd]river|[Oo]wner|PW|DW)(?:[ -]*[Nn]os?\\.?)?[ -]*\\d{0,3} ?[,:(-]? *(?:namely,? +|named +)?((?:${WORD})(?: +(?:${WORD})){1,3})`, "g");
-const NOT_A_NAME = /^(?:The|This|That|And|Of|In|On|By|For|Justice|Judge|Court|State|Union|Counsel|Advocate|Learned|Hon'ble|Section|Article|Act|Appellant|Respondent|Petitioner|Complainant|Accused|Defendant|Plaintiff|Cheque|Account|Nos?\.?|Dated?|Bank|Police|Station|Address|Place|Amount|Subject|Notice|Agreement|FIR|Versus|Vs|Constable|Head|Inspector|Enforcement|Directorate|Coalfields|Company|Corporation|Limited|Ltd|Pvt|Private|Board|Authority|Department|Government|University|India|Committee|Commission|Tribunal|High|Supreme|Trial|Sessions|Division|Bench|Officer|Director|Secretary|Criminal|Civil|Appeal|Petition|Special|Leave|No|To|From|With|Was|Is|Has|Had|Who|Shri|Smt|In|At|It|He|She|They|A|An|As|But|If|When|Which|IPC|CrPC|SCC|SCR|INSC|AIR|Not|Post|Management|Society|Trust|School|College|Insurance|Industries|Municipal|Council|Exhibit|Ex|Before|After|Original|Second|First|Vs?\.?)$/i;
+const NOT_A_NAME = /^(?:The|This|That|And|Of|In|On|By|For|Justice|Judge|Court|State|Union|Counsel|Advocate|Learned|Hon'ble|Section|Article|Act|Appellant|Respondent|Petitioner|Complainant|Accused|Defendant|Plaintiff|Cheque|Account|Nos?\.?|Dated?|Bank|Police|Station|Address|Place|Amount|Subject|Notice|Agreement|FIR|Versus|Vs|Constable|Head|Inspector|Enforcement|Directorate|Coalfields|Company|Corporation|Limited|Ltd|Pvt|Private|Board|Authority|Department|Government|University|India|Committee|Commission|Tribunal|High|Supreme|Trial|Sessions|Division|Bench|Officer|Director|Secretary|Criminal|Civil|Appeal|Petition|Special|Leave|No|To|From|With|Was|Is|Has|Had|Who|Shri|Smt|In|At|It|He|She|They|A|An|As|But|If|When|Which|IPC|CrPC|SCC|SCR|INSC|AIR|Not|Post|Management|Society|Trust|School|College|Insurance|Industries|Municipal|Council|Exhibit|Ex|You|Your|My|We|Bill|Room|Ward|Age|Aged|Patient|Total|Father|Husband|Mother|Wife|Son|Residing|Resident|Occupation|Mobile|Phone|Signature|Diagnosis|Time|Name|Policy|Claim|Claimant|Insurer|Owner|Driver|Hospital|Invoice|Receipt|Reg|Registration|Before|After|Original|Second|First|Vs?\.?)$/i;
 function cleanName(raw: string): string | undefined {
   const words = raw.replace(new RegExp(`^(?:${TITLE}\\.? +)+`), "").split(/ +/);
   const stop = words.findIndex(word => NOT_A_NAME.test(word));
@@ -162,6 +164,8 @@ const REFERENCES: ReadonlyArray<[string, RegExp]> = [
   ["Account number", /\b(?:a\/c|account)(?: +(?:no|number)\.?) *:? *(\d{8,18})\b/gi],
 ];
 
+/** A line holding nothing but the date a record was written. */
+const DOCUMENT_DATE = /^\W*(?:(?:place|स्थान) ?:? ?\p{L}+ ?,? ?)?(?:dated?|दिनांक)\W*[\p{L}\d ,./-]{6,24}$/iu;
 const LONGEST_QUOTE = 600;
 export function extractFacts(document: FactDocument): CaseFacts {
   const facts: CaseFacts = { sentences: [], dates: [], amounts: [], names: [], references: [] };
@@ -187,7 +191,7 @@ export function extractFacts(document: FactDocument): CaseFacts {
     ])].slice(0, 6);
     for (const date of findDates(whole.plain)) {
       const { sentence, at, end } = around(date.at, date.end);
-      facts.dates.push({ iso: date.iso, precision: date.precision, raw: sentence.quote.slice(at, end), at, topic: nearestTopic(sentence.plain, at, end, DATE_TOPICS), sentence, people: people(sentence.plain) });
+      facts.dates.push({ iso: date.iso, precision: date.precision, raw: sentence.quote.slice(at, end), at, topic: DOCUMENT_DATE.test(sentence.plain) ? "document" : nearestTopic(sentence.plain, at, end, DATE_TOPICS), sentence, people: people(sentence.plain) });
     }
     for (const amount of findAmounts(whole.plain)) {
       const { sentence, at, end } = around(amount.at, amount.end);

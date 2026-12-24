@@ -20,12 +20,13 @@ Planted errors in public Supreme Court judgments that describe one event or sum 
 
 | Planted error | Caught |
 |---|---|
-| Date one slip away, two documents | 279 of 469 (59%) |
-| Date one slip away, inside one document | 130 of 298 (44%) |
-| Date changed to a distant one, two documents | 45 of 469 (10%) |
-| Amount with one wrong digit, two documents | 52 of 63 (83%) |
+| Date one slip away, two documents | 281 of 470 (60%) |
+| Date one slip away, inside one document | 130 of 299 (43%) |
+| Date changed to a distant one, two documents | 45 of 470 (10%) |
+| Amount with one wrong digit, two documents | 53 of 63 (84%) |
 
 Untouched judgments split into two documents gave about 0.3 findings each, some of them real errors in the published text.
+Two invented cases (employment, property sale) scored once, before any adjustment for them: 9 of 10 planted contradictions, no false ones.
 Real pleadings, FIRs and poor scans have not been measured.
 
 Run locally with `npm run dev` and `npm run worker:local`. Test with `npm run test:matters`.

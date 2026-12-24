@@ -33,8 +33,11 @@ function useAnalysis<T>(load: (signal: AbortSignal) => Promise<T>) {
   }, [load, revision]);
   return { value, setValue, failed, retry: () => refresh(n => n + 1) };
 }
-function Waiting({ waiting }: { waiting: number }) {
-  return waiting ? <p className="lx-passage-notice" role="status">{plural(waiting, "document is", "documents are")} not readable yet and not included here.</p> : null;
+function Unread({ waiting, failed }: { waiting: number; failed: number }) {
+  return <>
+    {waiting > 0 && <p className="lx-passage-notice" role="status">{plural(waiting, "document is", "documents are")} still being read and not included here.</p>}
+    {failed > 0 && <p className="lx-passage-notice" role="status">{plural(failed, "document")} could not be read and {failed === 1 ? "is" : "are"} not included. Open the original, or upload a clearer copy.</p>}
+  </>;
 }
 const Loading = ({ failed, retry }: { failed: boolean; retry: () => void }) => failed
   ? <EditorialState type="error" title="Could not read the matter" action={<button className="lx-button" onClick={retry}>Try again</button>}/>
@@ -51,7 +54,7 @@ function TimelineView({ matterId }: { matterId: string }) {
   if (!value) return <Loading failed={failed} retry={retry}/>;
   const events = value.events.filter(event => (!label || event.label === label) && (!person || event.people.includes(person)));
   return <section className="space-y-4" aria-label="Timeline">
-    <Waiting waiting={value.waiting}/>
+    <Unread waiting={value.waiting} failed={value.failed}/>
     {!value.events.length ? <EditorialState type="empty" title="No dates found" description={value.analysed ? "The readable documents contain no recognisable dates." : "Add documents to build the timeline."}/> : <>
       <div className="lx-filter-row">
         <select className="lx-input" aria-label="Type of event" value={label} onChange={event => setLabel(event.target.value)}><option value="">All events</option>{options.labels.map(item => <option key={item}>{item}</option>)}</select>
@@ -98,7 +101,7 @@ function ConflictsView({ matterId }: { matterId: string }) {
   const active = value.conflicts.filter(item => item.review !== "dismissed"), dismissed = value.conflicts.filter(item => item.review === "dismissed");
   const card = (conflict: Conflict) => <ConflictCard key={conflict.id} conflict={conflict} canReview={user?.role !== "staff"} onReview={state => { void review(conflict.id, state); }}/>;
   return <section className="space-y-4" aria-label="Inconsistencies">
-    <Waiting waiting={value.waiting}/>
+    <Unread waiting={value.waiting} failed={value.failed}/>
     {saveFailed && <p className="lx-error-inline" role="alert">Your decision was not saved. Try again.</p>}
     {active.length > 0 && <p className="lx-meta" role="status">{plural(active.length, "possible conflict")} across {plural(value.analysed, "document")}</p>}
     {active.map(card)}
@@ -130,7 +133,7 @@ function DocumentsView({ matter, onChange }: { matter: Matter; onChange: (matter
     {!available ? <button className="lx-button" disabled={busy} onClick={() => run(async () => setAvailable(await documentsApi.getDocuments()), "Your repository could not be loaded. Try again.")}><Plus size={16}/> Add documents</button>
       : <div className="lx-panel lx-panel-padded lx-form">
         {others!.length ? <fieldset className="lx-matter-picker"><legend>Choose from your repository</legend>{others!.map(item => <label key={item.id}><input type="checkbox" checked={chosen.includes(item.id)} onChange={event => setChosen(list => event.target.checked ? [...list, item.id] : list.filter(id => id !== item.id))}/> <span>{item.title || item.filename}</span></label>)}</fieldset>
-          : <p className="lx-meta">Every document is already in this matter. <Link className="lx-link" to="/upload">Upload another</Link></p>}
+          : <p className="lx-meta">{available.length ? "Every document is already in this matter." : "Your repository is empty."} <Link className="lx-link" to="/upload">Upload {available.length ? "another" : "a document"}</Link></p>}
         <div className="lx-form-actions"><button className="lx-button lx-button-primary" disabled={busy || !chosen.length} onClick={() => run(async () => { onChange(await mattersApi.addDocuments(matter.id, chosen)); setChosen([]); setAvailable(undefined); }, "The documents were not added. Try again.")}>Add {chosen.length || ""} to matter</button><button className="lx-button" onClick={() => { setChosen([]); setAvailable(undefined); }}>Cancel</button></div>
       </div>}
   </section>;

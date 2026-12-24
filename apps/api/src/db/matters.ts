@@ -49,13 +49,15 @@ export async function removeMatterDocument(tenantId: string, id: string, documen
   return (await database().delete(matterDocuments).where(and(eq(matterDocuments.tenantId, tenantId), eq(matterDocuments.matterId, id), eq(matterDocuments.documentId, documentId))).returning({ id: matterDocuments.documentId })).length > 0;
 }
 /** Extracted pages of the matter's finished documents, plus how many are not readable yet. */
-export async function matterEvidence(tenantId: string, id: string): Promise<{ documents: FactDocument[]; waiting: number } | undefined> {
+export async function matterEvidence(tenantId: string, id: string): Promise<{ documents: FactDocument[]; waiting: number; failed: number } | undefined> {
   const matter = await getMatter(tenantId, id);
   if (!matter) return undefined;
   const rows = await database().select({ id: documents.id, title: documents.title, pages: documentExtractions.pageResults })
     .from(matterDocuments).innerJoin(documents, liveDocument).innerJoin(documentExtractions, and(eq(documentExtractions.tenantId, documents.tenantId), eq(documentExtractions.documentId, documents.id)))
     .where(and(eq(matterDocuments.tenantId, tenantId), eq(matterDocuments.matterId, id), eq(documents.status, "ready"))).orderBy(matterDocuments.addedAt);
-  return { documents: rows, waiting: matter.documents.length - rows.length };
+  const failed = matter.documents.filter(item => item.status === "failed").length;
+  const unread = { waiting: matter.documents.length - rows.length - failed, failed };
+  return { documents: rows, ...unread };
 }
 export async function conflictReviews(tenantId: string, id: string) {
   const rows = await database().select({ key: matterConflictReviews.conflictKey, state: matterConflictReviews.state }).from(matterConflictReviews).where(and(eq(matterConflictReviews.tenantId, tenantId), eq(matterConflictReviews.matterId, id)));

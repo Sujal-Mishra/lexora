@@ -47,13 +47,13 @@ matterRoutes.delete("/:id/documents/:documentId", async c => {
 matterRoutes.get("/:id/timeline", async c => {
   const evidence = await matterEvidence(c.get("tenantId"), c.req.param("id"));
   if (!evidence) return c.json(missing, 404);
-  return c.json({ analysed: evidence.documents.length, waiting: evidence.waiting, events: analyseMatter(evidence.documents).timeline() });
+  return c.json({ analysed: evidence.documents.length, waiting: evidence.waiting, failed: evidence.failed, events: analyseMatter(evidence.documents).timeline() });
 });
 matterRoutes.get("/:id/conflicts", async c => {
   const evidence = await matterEvidence(c.get("tenantId"), c.req.param("id"));
   if (!evidence) return c.json(missing, 404);
   const reviews = await conflictReviews(c.get("tenantId"), c.req.param("id"));
-  return c.json({ analysed: evidence.documents.length, waiting: evidence.waiting,
+  return c.json({ analysed: evidence.documents.length, waiting: evidence.waiting, failed: evidence.failed,
     conflicts: analyseMatter(evidence.documents).conflicts().map(conflict => ({ ...conflict, review: reviews.get(conflict.id) ?? "open" })) });
 });
 matterRoutes.put("/:id/conflicts/:key", requireCounsel, zValidator("json", z.object({ state: z.enum(["confirmed", "dismissed", "open"]) }).strict()), async c => {

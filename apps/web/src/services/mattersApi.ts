@@ -7,7 +7,7 @@ export interface SourceRef { documentId: string; documentTitle: string; page: nu
 export interface TimelineEvent { id: string; date: string; precision: "day" | "month"; label: string; people: string[]; sources: SourceRef[] }
 export type Review = "open" | "confirmed" | "dismissed";
 export interface Conflict { id: string; kind: "date" | "amount" | "name" | "reference" | "statement"; label: string; strength: "strong" | "possible"; note: string; sides: Array<{ value: string; sources: SourceRef[] }>; review: Review }
-interface Analysis { analysed: number; waiting: number }
+interface Analysis { analysed: number; waiting: number; failed: number }
 export interface Timeline extends Analysis { events: TimelineEvent[] }
 export interface Conflicts extends Analysis { conflicts: Conflict[] }
 export interface MatterDetails { title: string; caseNumber?: string; courtName?: string }

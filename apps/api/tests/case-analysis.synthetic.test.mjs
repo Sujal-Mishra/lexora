@@ -99,6 +99,21 @@ test("labels letters and appointments, does not read contract expiry as a death,
   assert.notEqual(topics("The extended contract period had expired on 30.06.2007.")[0], "death");
   assert.deepEqual(conflicts(doc("a", "The dealer and the owner are jointly liable for the compensation awarded."), doc("b", "Whether the dealer and the owner are not jointly liable for the compensation awarded?")), []);
 });
+test("links one sum called a bill in one record and a payment in another, once", () => {
+  const found = conflicts(doc("petition", "A total payment of Rs. 2,45,600/- was made to Sahyog Hospital towards the hospital bill."), doc("bill", "Total received from the claimant towards the hospital bill: Rs. 2,54,600/-"));
+  assert.deepEqual(found.filter(c => c.kind === "amount").map(c => c.sides.map(side => side.value).sort()), [["₹2,45,600", "₹2,54,600"]]);
+});
+test("matches a denial across verb forms, and served with received", () => {
+  const statement = (a, b) => conflicts(doc("a", a), doc("b", b)).filter(c => c.kind === "statement").length;
+  assert.equal(statement("The driver ran away from the spot.", "The driver did not run away from the spot."), 1);
+  assert.equal(statement("The notice terminating the licence was served on the defendant.", "The defendant never received any notice terminating the licence."), 1);
+  assert.equal(statement("The licence was terminated without notice to the defendant.", "The licence was terminated without any notice to the defendant."), 0);
+});
+test("names in a form stop at the next field, and hospital, policy and signing dates are labelled", () => {
+  const facts = extractFacts(doc("bill", "Patient: Mr. Anil Deshmukhe Bill No. SH/2024/7781\nDate of admission: 14/03/2024\nThe policy was valid from 01.08.2023.\nPlace: Pune\nDate: 24.06.2024"));
+  assert.deepEqual(facts.names.map(fact => fact.name), ["Anil Deshmukhe"]);
+  assert.deepEqual(facts.dates.map(date => date.topic), ["examination", "validity", "document"]);
+});
 test("finding IDs are stable but change when evidence changes", () => {
   const a = doc("a", "The accident took place on 12.03.2023 near Shivaji Chowk."), b = doc("b", "The accident took place on 21.03.2023 near Shivaji Chowk.");
   const [first] = conflicts(a, b), [again] = conflicts(b, a), [more] = conflicts(a, b, doc("c", "The accident took place on 21.03.2023 near Shivaji Chowk."));

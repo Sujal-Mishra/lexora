@@ -11,7 +11,10 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 const ref = ({ plain: _plain, ...source }: Sentence): SourceRef => source;
 
 const STOP = new Set("the and for that this with was were has had have been from which said his her their its are not but also any all under upon into such who whom then there shall would will may did does dated date day per vide above after before between being same other than they them him she only made".split(" "));
-const words = (plain: string) => new Set([...plain.toLowerCase().matchAll(/\p{L}[\p{L}\p{M}]{2,}/gu)].map(match => match[0].replace(/(?:ing|ed|es|s)$/, "")).filter(word => word.length > 2 && !STOP.has(word)));
+const IRREGULAR: Record<string, string> = { ran: "run", paid: "pay", gave: "give", given: "give", took: "take", taken: "take", went: "go", gone: "go", sent: "send", met: "meet", saw: "see", seen: "see", left: "leave", drove: "drive", driven: "drive", driving: "drive", wrote: "write", written: "write", told: "tell", sold: "sell", bought: "buy", fled: "flee", held: "hold", stole: "steal", stolen: "steal", came: "come", signing: "sign",
+  // A notice "served" or "delivered" is one its addressee "received".
+  served: "receiv", delivered: "receiv", receive: "receiv", receives: "receiv" };
+const words = (plain: string) => new Set([...plain.toLowerCase().matchAll(/\p{L}[\p{L}\p{M}]{2,}/gu)].map(match => IRREGULAR[match[0]] ?? match[0].replace(/(?:ing|ed|es|s)$/, "")).filter(word => word.length > 2 && !STOP.has(word)));
 
 class Similarity {
   private readonly seen = new Map<string, number>();
@@ -64,9 +67,9 @@ const formatRupees = (value: number) => "₹" + value.toLocaleString("en-IN");
 // Things that normally happen once, so two dates for one of them deserve a look.
 const ONCE: Partial<Record<Topic, number>> = { birth: 0.3, death: 0.35, incident: 0.35, fir: 0.4, arrest: 0.45, chargesheet: 0.45, agreement: 0.45, cheque: 0.45, dishonour: 0.45, notice: 0.45, termination: 0.45, delivery: 0.5, loan: 0.5, marriage: 0.35, examination: 0.4, registration: 0.5 };
 // Things that happen many times in one matter: only a date that is one slip away is worth raising.
-const REPEATED: readonly Topic[] = ["order", "filing", "payment", "letter", "notification", "report", "meeting", "service", "statement", "application", "auction", "effect", "bail", "hearing"];
+const REPEATED: readonly Topic[] = ["order", "filing", "payment", "letter", "notification", "report", "meeting", "service", "statement", "application", "auction", "effect", "bail", "hearing", "validity", "other"];
 // Tuned on 300 public judgments and checked on others: dates one slip apart need far less shared wording than unrelated dates.
-const SLIP = { onceFactor: 0.4, amountFactor: 0.3, repeated: 0.15, inside: 0.3, sharedWords: 2 };
+const SLIP = { onceFactor: 0.4, amountFactor: 0.3, otherTopic: 0.3, repeated: 0.15, inside: 0.3, sharedWords: 2 };
 /** One digit wrong, two neighbouring digits swapped, or day and month exchanged. */
 function oneSlipApart(a: string, b: string): boolean {
   const flat = (iso: string) => iso.slice(8) + iso.slice(5, 7) + iso.slice(0, 4);
@@ -174,7 +177,7 @@ function sameReference(a: Sentence, b: Sentence): boolean | null {
   return [...left].some(item => right.has(item)) ? true : null;
 }
 
-const NEGATION = /\b(?:not|never|no(?!s?\b\.? ?:? ?[\dA-Z])|nor|neither|denie[sd]|deny|denying|failed to|without|refused)\b|n't\b|नहीं/i;
+const NEGATION = /\b(?:not|never|no(?!s?\b\.? ?:? ?[\dA-Z])|nor|neither|denie[sd]|deny|denying|failed to|refused)\b|n't\b|नहीं/i;
 function statementConflicts(facts: readonly CaseFacts[], similarity: Similarity): Conflict[] {
   const usable = facts.flatMap(item => item.sentences).filter(sentence => sentence.plain.length >= 25 && sentence.plain.length <= 400
     // Questions and issues framed for decision assert nothing.
@@ -256,6 +259,13 @@ export function findConflicts(facts: readonly CaseFacts[]): Conflict[] {
       return (score >= threshold || oneDigitApart(a.rupees, b.rupees) && score >= threshold * SLIP.amountFactor) && shared >= 2 && (score >= 0.75 && shared >= 4 ? "strong" : true);
     }), fact => formatRupees(fact.rupees), { kind: "amount", label: topicLabel(topic as Topic) + (topic === "outstanding" ? "" : " amount"), note: "Records give different amounts for what looks like the same item." }));
   }
+  // One record calls a sum the bill, another the payment: a single wrong digit still links them.
+  const known = new Set(conflicts.filter(item => item.kind === "amount").flatMap(item => item.sides.map(side => side.value)));
+  conflicts.push(...group(differing(amounts.slice(0, 1500), fact => String(fact.rupees), (a, b) => {
+    if (a.topic === b.topic && a.topic !== "other" || !oneDigitApart(a.rupees, b.rupees) || sameReference(a.sentence, b.sentence) === null) return false;
+    const { score, shared } = similarity.compare(nearby(a), nearby(b));
+    return score >= SLIP.otherTopic && shared >= 3;
+  }), fact => formatRupees(fact.rupees), { kind: "amount", label: "Similar amounts", note: "These amounts differ by one digit or a swapped pair in similar passages." }).filter(item => !item.sides.every(side => known.has(side.value))));
   const names = facts.flatMap(item => item.names);
   const unique = [...new Map(names.map(fact => [fact.sentence.documentId + "|" + fact.name, fact])).values()].slice(0, 1500);
   conflicts.push(...group(differing(unique, fact => fact.name, (a, b) => similarNames(a.name, b.name)), fact => fact.name,

@@ -64,7 +64,7 @@ test("matters, timeline, conflicts and precedents over the authenticated API", {
     assert.equal((await call(alpha, "GET", "/matters/not-a-uuid/timeline")).status, 404);
 
     const timeline = (await call(staff, "GET", path + "/timeline")).body;
-    assert.deepEqual([timeline.analysed, timeline.waiting, timeline.events.map(e => e.date)], [2, 1, ["2023-03-12", "2023-03-21"]]);
+    assert.deepEqual([timeline.analysed, timeline.waiting, timeline.failed, timeline.events.map(e => e.date)], [2, 1, 0, ["2023-03-12", "2023-03-21"]]);
     const conflict = (await call(alpha, "GET", path + "/conflicts")).body.conflicts[0];
     assert.equal(conflict.review, "open"); assert.equal(conflict.sides.length, 2);
     assert.equal((await call(staff, "PUT", path + "/conflicts/" + conflict.id, { state: "dismissed" })).status, 403);
@@ -112,5 +112,6 @@ test("matters, timeline, conflicts and precedents over the authenticated API", {
     assert.deepEqual([hit.neutralCitation, hit.spans[0].page], ["2024 INSC 1", 4]);
     assert.equal((await call(alpha, "POST", "/precedents/search", { query: "cheque", year: 2020 })).body.results.length, 0);
     assert.equal((await call(alpha, "POST", "/precedents/search", { query: "" })).status, 400);
+    for (const query of ["???", "zzqxv"]) assert.deepEqual((await call(alpha, "POST", "/precedents/search", { query })).body.results, []);
   } finally { await store?.close(); await pool.end(); await closeDatabase(); await server.stop(); await db.close(); }
 });
