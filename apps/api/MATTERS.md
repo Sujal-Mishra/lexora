@@ -9,8 +9,23 @@ current page text (`document_extractions`), so there is no index to rebuild. Onl
 These are rules, not a language model, and nothing leaves the server. Known limits:
 
 - Event labels come from the nearest legal keyword. Unclear ones are labelled "Event".
-- Only conflicts between different documents are reported. If one record uses both values, they are treated as separate events.
+- Between documents, values that one record itself uses side by side are treated as separate events. Inside one document, only a
+  date used once that is one slip away from a repeated date is reported.
 - Rewording can hide a conflict, so an empty list does not prove the records agree.
-- Names are read from English text with a title (Mr., Smt.) or "son of" wording. Hindi support covers dates, amounts and common event words.
+- Names are read from English text with a title (Mr., Smt.), a role ("accused No. 2 ...") or "son of" wording. Hindi support covers dates, amounts and common event words.
+
+## Measured
+
+Planted errors in public Supreme Court judgments that describe one event or sum on two pages, scored on judgments not used for tuning:
+
+| Planted error | Caught |
+|---|---|
+| Date one slip away, two documents | 279 of 469 (59%) |
+| Date one slip away, inside one document | 130 of 298 (44%) |
+| Date changed to a distant one, two documents | 45 of 469 (10%) |
+| Amount with one wrong digit, two documents | 52 of 63 (83%) |
+
+Untouched judgments split into two documents gave about 0.3 findings each, some of them real errors in the published text.
+Real pleadings, FIRs and poor scans have not been measured.
 
 Run locally with `npm run dev` and `npm run worker:local`. Test with `npm run test:matters`.

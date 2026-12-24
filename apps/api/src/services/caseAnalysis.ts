@@ -62,7 +62,32 @@ const formatDate = (iso: string) => new Date(iso + "T00:00:00Z").toLocaleDateStr
 const formatRupees = (value: number) => "₹" + value.toLocaleString("en-IN");
 
 // Things that normally happen once, so two dates for one of them deserve a look.
-const ONCE: Partial<Record<Topic, number>> = { birth: 0.3, death: 0.35, incident: 0.35, fir: 0.4, arrest: 0.45, chargesheet: 0.45, agreement: 0.45, cheque: 0.45, dishonour: 0.45, notice: 0.45, termination: 0.45, delivery: 0.5, loan: 0.5 };
+const ONCE: Partial<Record<Topic, number>> = { birth: 0.3, death: 0.35, incident: 0.35, fir: 0.4, arrest: 0.45, chargesheet: 0.45, agreement: 0.45, cheque: 0.45, dishonour: 0.45, notice: 0.45, termination: 0.45, delivery: 0.5, loan: 0.5, marriage: 0.35, examination: 0.4, registration: 0.5 };
+// Things that happen many times in one matter: only a date that is one slip away is worth raising.
+const REPEATED: readonly Topic[] = ["order", "filing", "payment", "letter", "notification", "report", "meeting", "service", "statement", "application", "auction", "effect", "bail", "hearing"];
+// Tuned on 300 public judgments and checked on others: dates one slip apart need far less shared wording than unrelated dates.
+const SLIP = { onceFactor: 0.4, amountFactor: 0.3, repeated: 0.15, inside: 0.3, sharedWords: 2 };
+/** One digit wrong, two neighbouring digits swapped, or day and month exchanged. */
+function oneSlipApart(a: string, b: string): boolean {
+  const flat = (iso: string) => iso.slice(8) + iso.slice(5, 7) + iso.slice(0, 4);
+  return editDistance(flat(a), flat(b)) === 1 || a.slice(0, 4) === b.slice(0, 4) && a.slice(5, 7) === b.slice(8) && a.slice(8) === b.slice(5, 7);
+}
+/** One digit wrong, missing or swapped in a figure long enough for that to be unlikely by chance. */
+const oneDigitApart = (a: number, b: number) => Math.min(a, b) >= 1000 && editDistance(String(a), String(b)) === 1;
+const COURTS: ReadonlyArray<[string, RegExp]> = [
+  ["single", /\bsingle (?:judge|bench)\b/gi], ["division", /\bdivision bench\b/gi], ["high", /\bhigh court\b/gi],
+  ["trial", /\b(?:trial court|trial judge|sessions (?:judge|court)|magistrate|district (?:judge|court)|civil judge|family court|rent controller)\b/gi],
+  ["tribunal", /\b(?:tribunal|commission|nclt|nclat|ncdrc|aptel|ngt|arbitrator)\b/gi], ["supreme", /\b(?:this court|supreme court|apex court)\b/gi],
+];
+function court(fact: DateFact): string | undefined {
+  let best: string | undefined, distance = 110;
+  for (const [name, pattern] of COURTS) for (const match of fact.sentence.plain.matchAll(pattern)) {
+    const gap = match.index <= fact.at ? fact.at - match.index - match[0].length : match.index - fact.at - fact.raw.length;
+    if (gap >= 0 && gap < distance) { distance = gap; best = name; }
+  }
+  return best;
+}
+const sameCourt = (a?: string, b?: string) => !a || !b || a === b || [a, b].includes("high") && (a + b).match(/single|division/) !== null;
 const AMOUNTS: Partial<Record<Topic, number>> = { cheque: 0.45, rent: 0.45, deposit: 0.45, price: 0.45, invoice: 0.5, compensation: 0.55, loan: 0.5, outstanding: 0.55, payment: 0.6 };
 const PERSONAL: ReadonlySet<Topic> = new Set<Topic>(["birth", "death", "arrest"]);
 const ROLE = /^(?:appellant|respondent|petitioner|complainant|accused|plaintiff|defendant|claimant|deceased|informant|applicant)/i;
@@ -152,6 +177,8 @@ function sameReference(a: Sentence, b: Sentence): boolean | null {
 const NEGATION = /\b(?:not|never|no(?!s?\b\.? ?:? ?[\dA-Z])|nor|neither|denie[sd]|deny|denying|failed to|without|refused)\b|n't\b|नहीं/i;
 function statementConflicts(facts: readonly CaseFacts[], similarity: Similarity): Conflict[] {
   const usable = facts.flatMap(item => item.sentences).filter(sentence => sentence.plain.length >= 25 && sentence.plain.length <= 400
+    // Questions and issues framed for decision assert nothing.
+    && !/\?\s*$|\bwhether\b/i.test(sentence.plain)
     // Page headers and citation lists are mostly capitals and numbers, not statements.
     && (sentence.plain.match(/(?<![\p{L}.])\p{Ll}{2,}/gu)?.length ?? 0) >= 4);
   const postings = new Map<string, Sentence[]>();
@@ -173,6 +200,27 @@ function statementConflicts(facts: readonly CaseFacts[], similarity: Similarity)
   return found.slice(0, 100);
 }
 
+/** A date used once that is one slip from a date the same record repeats, in a similar passage. */
+function insideOneRecord(item: CaseFacts, similarity: Similarity): Conflict[] {
+  const byIso = new Map<string, DateFact[]>();
+  for (const fact of item.dates) if (fact.precision === "day") byIso.set(fact.iso, [...(byIso.get(fact.iso) ?? []), fact]);
+  const pairs: Array<Pair<DateFact>> = [];
+  for (const [iso, [odd, ...more]] of byIso) {
+    if (more.length) continue;
+    for (const [other, repeated] of byIso) {
+      if (repeated.length < 2 || !oneSlipApart(iso, other) || repeated.some(fact => fact.sentence.start === odd.sentence.start && fact.sentence.page === odd.sentence.page)) continue;
+      const match = repeated.find(fact => {
+        const left = action(fact), right = action(odd);
+        if (fact.topic !== odd.topic || left && right && left !== right || !sameCourt(court(fact), court(odd)) || sameReference(fact.sentence, odd.sentence) === null) return false;
+        const { score, shared } = similarity.compare(nearby(fact), nearby(odd));
+        return score >= SLIP.inside && shared >= 3;
+      });
+      if (match) pairs.push({ a: match, b: odd, strong: false });
+    }
+  }
+  return group(pairs, fact => formatDate(fact.iso), { kind: "date", label: "Dates inside one record", note: "This record uses one date repeatedly and a nearly identical date once in a similar passage." });
+}
+
 export function findConflicts(facts: readonly CaseFacts[]): Conflict[] {
   const similarity = new Similarity(facts.flatMap(item => item.sentences));
   const conflicts: Conflict[] = [];
@@ -187,9 +235,17 @@ export function findConflicts(facts: readonly CaseFacts[]): Conflict[] {
       }
       const { score, shared } = similarity.compare(nearby(a), nearby(b));
       if (reference) return "strong";
-      return score >= threshold && shared >= 2 && (score >= 0.75 && shared >= 4 ? "strong" : true);
+      return (score >= threshold || oneSlipApart(a.iso, b.iso) && score >= threshold * SLIP.onceFactor) && shared >= 2 && (score >= 0.75 && shared >= 4 ? "strong" : true);
     }), fact => formatDate(fact.iso), { kind: "date", label: topicLabel(topic as Topic) + " date", note: "Records give different dates for what looks like the same event." }));
   }
+  for (const topic of REPEATED) {
+    conflicts.push(...group(differing(byTopic(dates, topic), fact => fact.iso, (a, b) => {
+      if (!oneSlipApart(a.iso, b.iso) || topic === "order" && !sameCourt(court(a), court(b)) || sameReference(a.sentence, b.sentence) === null) return false;
+      const { score, shared } = similarity.compare(nearby(a), nearby(b));
+      return score >= SLIP.repeated && shared >= SLIP.sharedWords;
+    }), fact => formatDate(fact.iso), { kind: "date", label: topicLabel(topic) + " date", note: "These dates are one slip apart in similar passages, which can be a typing or scanning error." }));
+  }
+  for (const item of facts) conflicts.push(...insideOneRecord(item, similarity));
   const amounts = facts.flatMap(item => item.amounts);
   for (const [topic, threshold] of Object.entries(AMOUNTS)) {
     conflicts.push(...group(differing(byTopic(amounts, topic), fact => String(fact.rupees), (a: AmountFact, b: AmountFact) => {
@@ -197,7 +253,7 @@ export function findConflicts(facts: readonly CaseFacts[]): Conflict[] {
       if (reference === null) return false;
       const { score, shared } = similarity.compare(nearby(a), nearby(b));
       if (reference && score >= 0.3) return "strong";
-      return score >= threshold && shared >= 2 && (score >= 0.75 && shared >= 4 ? "strong" : true);
+      return (score >= threshold || oneDigitApart(a.rupees, b.rupees) && score >= threshold * SLIP.amountFactor) && shared >= 2 && (score >= 0.75 && shared >= 4 ? "strong" : true);
     }), fact => formatRupees(fact.rupees), { kind: "amount", label: topicLabel(topic as Topic) + (topic === "outstanding" ? "" : " amount"), note: "Records give different amounts for what looks like the same item." }));
   }
   const names = facts.flatMap(item => item.names);

@@ -29,7 +29,7 @@ function corpus() {
 
 const searchBody = z.object({
   query: z.string().trim().min(1).max(1000),
-  mode: z.enum(["semantic", "lexical"]).default("semantic"),
+  mode: z.enum(["hybrid", "semantic", "lexical"]).default("hybrid"),
   year: z.number().int().min(1900).max(2100).optional(),
   limit: z.number().int().min(1).max(25).default(15),
 }).strict();
@@ -43,7 +43,7 @@ precedentRoutes.post("/search", bodyLimit({ maxSize: 8192 }), zValidator("json",
   if (!enabled()) return c.json({ error: "Precedent search is not enabled" }, 503);
   const query = c.req.valid("json");
   let embedder = embedderOverride;
-  if (query.mode === "semantic" && !embedder) {
+  if (query.mode !== "lexical" && !embedder) {
     try { embedder = await getLocalRetrievalEmbedder(); }
     catch { return c.json({ error: "Local semantic model unavailable" }, 503); }
   }

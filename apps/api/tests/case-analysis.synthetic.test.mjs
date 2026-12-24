@@ -69,6 +69,36 @@ test("a name at the end of a line does not swallow the next field", () => {
   const found = conflicts(doc("a", "Paid to Mr. Ramesh Kulkarni on demand."), doc("b", "Account holder: Mr. Ramesh Kulkarny\nCheque No. 163044 was returned."));
   assert.deepEqual(found.map(c => c.sides.map(s => s.value).sort()), [["Ramesh Kulkarni", "Ramesh Kulkarny"]]);
 });
+test("catches a slipped court order date, but not another court's order or a distant date", () => {
+  const appeal = doc("appeal", "The trial court convicted the appellant by its judgment and order dated 18.06.2004 under Section 302.");
+  const [found] = conflicts(appeal, doc("reply", "The order dated 13.06.2004 of the trial court convicted the appellant after a full trial."));
+  assert.equal(found.label, "Order or judgment date"); assert.equal(found.strength, "possible");
+  assert.deepEqual(conflicts(appeal, doc("b", "The High Court by order dated 13.06.2004 convicted the appellant after a full trial.")), []);
+  assert.deepEqual(conflicts(appeal, doc("b", "The trial court convicted the appellant by an order dated 02.11.2009 in another trial.")), []);
+});
+test("catches one wrong digit in an amount described differently", () => {
+  const [found] = conflicts(doc("a", "He admits a payment of Rs. 15,00,000/- to the seller in cash."), doc("b", "There is no receipt for the payment of Rs. 16,00,000/- which the seller now disputes."));
+  assert.equal(found.label, "Payment amount"); assert.deepEqual(found.sides.map(side => side.value).sort(), ["₹15,00,000", "₹16,00,000"]);
+});
+test("catches a slipped date inside one record", () => {
+  const pages = ["The appellant was produced before the Magistrate after arrest on 06.03.2022.", "He was arrested on 06.03.2022 and produced before the Magistrate."];
+  assert.deepEqual(conflicts(doc("a", ...pages)), []);
+  const [found] = conflicts(doc("a", ...pages, "He was produced before the Magistrate after arrest on 06.03.2024."));
+  assert.equal(found.label, "Dates inside one record");
+  assert.deepEqual(found.sides.map(side => side.value).sort(), ["6 March 2022", "6 March 2024"]);
+});
+test("reads names given after a role, without swallowing ordinary words", () => {
+  const names = text => extractFacts(doc("a", text)).names.map(fact => fact.name);
+  assert.deepEqual(names("The complainant Rajesh Jain met PW-3 Suresh Patil and accused No. 2, RAMESH KULKARNI at noon."), ["Rajesh Jain", "Suresh Patil", "Ramesh Kulkarni"]);
+  assert.deepEqual(names("The respondent State Bank of India and the appellant Company Limited filed it."), []);
+});
+test("labels letters and appointments, does not read contract expiry as a death, or an issue as a denial", () => {
+  const topics = text => extractFacts(doc("a", text)).dates.map(date => date.topic);
+  assert.deepEqual(topics("He was appointed as a clerk on 14.05.1976."), ["service"]);
+  assert.deepEqual(topics("By a letter dated 19.06.2013 it was so permitted."), ["letter"]);
+  assert.notEqual(topics("The extended contract period had expired on 30.06.2007.")[0], "death");
+  assert.deepEqual(conflicts(doc("a", "The dealer and the owner are jointly liable for the compensation awarded."), doc("b", "Whether the dealer and the owner are not jointly liable for the compensation awarded?")), []);
+});
 test("finding IDs are stable but change when evidence changes", () => {
   const a = doc("a", "The accident took place on 12.03.2023 near Shivaji Chowk."), b = doc("b", "The accident took place on 21.03.2023 near Shivaji Chowk.");
   const [first] = conflicts(a, b), [again] = conflicts(b, a), [more] = conflicts(a, b, doc("c", "The accident took place on 21.03.2023 near Shivaji Chowk."));

@@ -116,18 +116,20 @@ export class PublicPrecedentStore {
   async search(request:unknown,embedder?:RetrievalEmbedder){
     const q=searchInput.parse(request);
     const terms=[...new Set(lexicalTerms(q.query))].slice(0,24),keys=citationKeys(q.query).filter(k=>!citationKeys(q.query).some(o=>o.startsWith(k+"("))).slice(0,16);
+    // A full question that merely mentions a section is ranked on its whole content; a bare provision or any case citation still goes first.
+    const priorityKeys=q.mode==="hybrid"&&terms.length>3?keys.filter(key=>!/^(?:section|article):/.test(key)):keys;
     const scope=this.scope(q),t=scope.params.length+1,k=t,n=t+1;
     const active=`select ch.id,ch.term_count,ch.citations,ch.embedding,ch.edition_id,e.model_space,c.neutral_key,c.docket_key from public_precedent_chunk ch join public_precedent_edition e on e.id=ch.edition_id join public_precedent_case c on c.id=e.case_key where ${scope.where}`;
     const vector=q.mode!=="lexical"?(embedder?checkedVector((await embedder.embedQueries([q.query]))[0]):(()=>{throw new Error("Public model unavailable")})()):null;
     return this.db.transaction(async tx=>{
       const lex=q.mode!=="semantic"?(await tx.query<Ranked>(`with active as materialized (${active}), stats as(select count(*)::float8 n,coalesce(avg(term_count),1)::float8 avgdl from active), m as(select a.id,a.term_count,p.term,p.tf::float8 tf from active a join public_precedent_term p on p.chunk_id=a.id where p.term in(select jsonb_array_elements_text($${t}::jsonb))), df as(select term,count(*)::float8 df from m group by term)
       select m.id,sum(ln(1+(s.n-f.df+0.5)/(f.df+0.5))*m.tf*2.2/(m.tf+1.2*(0.25+0.75*m.term_count/greatest(s.avgdl,1))))::float8 score from m join df f using(term) cross join stats s group by m.id order by score desc,m.id limit 80`,[...scope.params,JSON.stringify(terms)])).rows:[];
-      const exact=(await tx.query<Ranked>(`with active as materialized (${active}) select id,(case when neutral_key=$${n} or docket_key=$${n} then 10 else 1 end)::float8 score from active where neutral_key=$${n} or docket_key=$${n} or citations && ARRAY(select jsonb_array_elements_text($${k}::jsonb)) order by score desc,id limit 80`,[...scope.params,JSON.stringify(keys),neutralKey(q.query)])).rows;
+      const exact=(await tx.query<Ranked>(`with active as materialized (${active}) select id,(case when neutral_key=$${n} or docket_key=$${n} then 10 else 1 end)::float8 score from active where neutral_key=$${n} or docket_key=$${n} or citations && ARRAY(select jsonb_array_elements_text($${k}::jsonb)) order by score desc,id limit 80`,[...scope.params,JSON.stringify(priorityKeys),neutralKey(q.query)])).rows;
       const semantic=vector&&embedder?(await tx.query<Ranked>(`with active as materialized (${active}) select id,(1-(embedding <=> $${scope.params.length+1}::vector))::float8 score from active where model_space=$${scope.params.length+2} order by embedding <=> $${scope.params.length+1}::vector,id limit 80`,[...scope.params,vector,embedder.embeddingSpace])).rows:[];
-      // Semantic-first is the default; independent lexical and optional experimental hybrid retain distinct channels.
+      // Semantic-first is the default; lexical stays independent; hybrid blends both evenly (measured better than either weighting towards meaning).
       // Exact citation/docket identity is a stronger primary priority, never inferred legal authority.
       const fused=new Map<string,{id:string;score:number;exact:boolean;semanticRank:number|null;lexicalRank:number|null}>();
-      for(const [ranked,weight] of [[lex,1],[semantic,q.mode==="hybrid"?4:1],[exact,2]] as const)ranked.forEach((item,i)=>{
+      for(const [ranked,weight] of [[lex,1],[semantic,1],[exact,2]] as const)ranked.forEach((item,i)=>{
         const r=fused.get(item.id)||{id:item.id,score:0,exact:false,semanticRank:null,lexicalRank:null};
         r.score+=weight/(61+i);r.exact ||= ranked===exact;
         if(ranked===semantic)r.semanticRank=i+1;if(ranked===lex)r.lexicalRank=i+1;
@@ -136,7 +138,7 @@ export class PublicPrecedentStore {
       const ranks=[...fused.values()].sort((a,b)=>Number(b.exact)-Number(a.exact)||b.score-a.score||a.id.localeCompare(b.id)).slice(0,q.limit);
       const rows=await tx.query<Row>(`select e.*,ch.id,ch.edition_id,ch.text,ch.spans,c.collection,c.country,c.jurisdiction,c.court,c.neutral_citation,c.case_id from public_precedent_chunk ch join public_precedent_edition e on e.id=ch.edition_id join public_precedent_case c on c.id=e.case_key where ${scope.where} and ch.id in(select jsonb_array_elements_text($${scope.params.length+1}::jsonb))`,[...scope.params,JSON.stringify(ranks.map(r=>r.id))]);
       const lookup=new Map(rows.rows.map(r=>[r.id,r]));
-      return {preview:true,collection:this.collection,country:q.country,mode:q.mode==="hybrid"&&!semantic.length?"lexical":q.mode,requestedMode:q.mode,rankPolicy:q.mode==="semantic"?"semantic-first-exact-priority":q.mode==="lexical"?"bm25-exact-priority":"experimental-dense-weighted-rrf-exact-priority",notice:NOTE,results:ranks.map(rank=>{const row=lookup.get(rank.id);if(!row)throw new Error("Snapshot mismatch");return {...evidence(row),rank};})};
+      return {preview:true,collection:this.collection,country:q.country,mode:q.mode==="hybrid"&&!semantic.length?"lexical":q.mode,requestedMode:q.mode,rankPolicy:q.mode==="semantic"?"semantic-first-exact-priority":q.mode==="lexical"?"bm25-exact-priority":"even-rrf-exact-priority",notice:NOTE,results:ranks.map(rank=>{const row=lookup.get(rank.id);if(!row)throw new Error("Snapshot mismatch");return {...evidence(row),rank};})};
     });
   }
   /** Exact neutral case ID lookup only. Explicitly not a timeline or subsequent-treatment report. */

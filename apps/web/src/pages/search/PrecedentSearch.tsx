@@ -35,7 +35,7 @@ function JudgmentCard({ hits }: { hits: PrecedentHit[] }) {
 
 export function PrecedentSearch({ corpus }: { corpus: PrecedentCorpus }) {
   const [query, setQuery] = useState("");
-  const [mode, setMode] = useState<PrecedentMode>("semantic");
+  const [mode, setMode] = useState<PrecedentMode>("hybrid");
   const [year, setYear] = useState("");
   const [state, setState] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [error, setError] = useState("");
@@ -54,7 +54,7 @@ export function PrecedentSearch({ corpus }: { corpus: PrecedentCorpus }) {
       if (!abort.signal.aborted) { setHits(value.results); setState("ready"); }
     } catch (failure) {
       if (abort.signal.aborted) return;
-      setError(failure instanceof ApiError && failure.status === 503 && mode === "semantic"
+      setError(failure instanceof ApiError && failure.status === 503 && mode === "hybrid"
         ? "Meaning-based search is unavailable. Try Exact words." : failure instanceof ApiError && failure.status === 400
         ? "Try a shorter question." : "Please try again.");
       setState("error");
@@ -70,7 +70,7 @@ export function PrecedentSearch({ corpus }: { corpus: PrecedentCorpus }) {
         <label className="lx-search-input"><SearchIcon size={21} aria-hidden="true"/><input aria-label="Search Supreme Court judgments" placeholder="Describe the legal issue, or enter a section or citation…" value={query} maxLength={1000} onChange={event => { clear(); setQuery(event.target.value); }}/></label>
         <button className="lx-button lx-button-primary" type="submit" disabled={!query.trim() || state === "loading"}>Search judgments</button>
         <fieldset className="lx-search-method"><legend className="sr-only">Search method</legend>
-          {([["semantic", "Meaning"], ["lexical", "Exact words"]] as const).map(([value, label]) =>
+          {([["hybrid", "Best match"], ["lexical", "Exact words"]] as const).map(([value, label]) =>
             <button key={value} type="button" aria-pressed={mode === value} className={"lx-chip" + (mode === value ? " is-active" : "")} onClick={() => { clear(); setMode(value); }}>{label}</button>)}
         </fieldset>
         <label className="lx-search-scope"><span>Decided in</span><select aria-label="Limit to a year" value={year} onChange={event => { clear(); setYear(event.target.value); }}><option value="">Any year</option>{years.map(value => <option key={value}>{value}</option>)}</select></label>

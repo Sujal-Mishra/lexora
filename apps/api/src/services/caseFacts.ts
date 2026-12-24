@@ -15,7 +15,7 @@ export interface CaseFacts { sentences: Sentence[]; dates: DateFact[]; amounts: 
 
 const TOPICS = {
   birth: ["Birth", /\b(?:date of birth|d\.?o\.?b\b|born)\b|जन्म/gi],
-  death: ["Death", /\b(?:died|death|demise|expired on|succumbed)\b|मृत्यु/gi],
+  death: ["Death", /\b(?:died|death|demise|(?<!\b(?:period|term|contract|lease|licen[cs]e|agreement|policy|validity|time|tenure|bail)\b.{0,14})expired on|succumbed)\b|मृत्यु/gi],
   arrest: ["Arrest", /\b(?:arrest(?:ed)?|taken into custody|apprehended)\b|गिरफ्तार/gi],
   fir: ["FIR", /\b(?:f\.?i\.?r\b|first information report)|प्राथमिकी/gi],
   chargesheet: ["Charge sheet", /\bcharge[- ]?sheet(?:ed)?\b|आरोप पत्र/gi],
@@ -28,9 +28,21 @@ const TOPICS = {
   loan: ["Loan", /\b(?:loan|sanctioned|disbursed|borrowed)\b|ऋण/gi],
   payment: ["Payment", /\b(?:paid|payment|remitted|transferred|deposited|repaid)\b|भुगतान/gi],
   delivery: ["Delivery", /\b(?:deliver(?:ed|y)|possession|handed over|dispatched)\b|कब्जा/gi],
-  incident: ["Incident", /\b(?:incident|accident|occurrence|assault(?:ed)?|collision|theft)\b|घटना|दुर्घटना/gi],
+  incident: ["Incident", /\b(?:incident|accident|occurrence|assault(?:ed)?|collision|theft|murder(?:ed)?|killed|attack(?:ed)?|stabbed|injured|eloped|missing)\b|घटना|दुर्घटना/gi],
+  marriage: ["Marriage", /\b(?:marriage|married|solemni[sz]ed)\b|विवाह|शादी/gi],
+  examination: ["Medical examination", /\b(?:post[- ]?mortem|autopsy|medical(?:ly)? examin(?:ed|ation)|hospitali[sz]ed|admitted to (?:the )?hospital)\b/gi],
+  statement: ["Statement", /\b(?:statements?|deposed|deposition|cross[- ]examin(?:ed|ation)|affidavit)\b|बयान/gi],
+  report: ["Report", /\b(?:reports?|inspection|survey|audit)\b|रिपोर्ट/gi],
+  letter: ["Letter", /\b(?:letters?|communications?|e-?mails?|correspondence|representations?|repl(?:y|ied))\b|पत्र/gi],
+  notification: ["Notification or circular", /\b(?:notifications?|notified|circulars?|gazette|office memorandum|corrigendum|resolution|government order|scheme)\b|अधिसूचना/gi],
+  meeting: ["Meeting", /\b(?:meetings?|minutes)\b|बैठक/gi],
+  service: ["Employment", /\b(?:appoint(?:ed|ment)|promot(?:ed|ion)|joined|retire(?:d|ment)|superannuat(?:ed|ion)|suspended|resign(?:ed|ation)|regulari[sz](?:ed|ation))\b|नियुक्त/gi],
+  registration: ["Registration", /\b(?:registration|certificates?|licen[cs]e)\b|पंजीकरण/gi],
+  auction: ["Tender or auction", /\b(?:auction(?:ed)?|tenders?|bids?|allot(?:ted|ment))\b/gi],
+  effect: ["Takes effect", /\b(?:with effect from|w\.e\.f\b|came into force|come into force|effective from|appointed date)/gi],
+  application: ["Application", /\b(?:applications?|applied|requested|proposal)\b|आवेदन/gi],
   hearing: ["Hearing", /\b(?:hearing|heard|adjourned|listed (?:on|for)|next date)\b|सुनवाई/gi],
-  order: ["Order or judgment", /\b(?:order(?:ed)?|judg(?:e)?ment|decree(?:d)?|award(?:ed)?|convicted|acquitted|dismissed|allowed)\b|आदेश|निर्णय/gi],
+  order: ["Order or judgment", /\b(?:order(?:ed)?|judg(?:e)?ment|decree(?:d)?|award(?:ed)?|convicted|acquitted|dismissed|allowed|decided|quashed|directed|granted)\b|आदेश|निर्णय/gi],
   filing: ["Filing", /\b(?:filed|instituted|preferred|lodged|petition|appeal|suit|complaint)\b|दायर|याचिका/gi],
   rent: ["Rent", /\brent\b|किराया/gi],
   deposit: ["Deposit", /\b(?:security deposit|earnest money|advance)\b/gi],
@@ -42,7 +54,7 @@ const TOPICS = {
 } as const satisfies Record<string, readonly [string, RegExp]>;
 export type Topic = keyof typeof TOPICS;
 export const topicLabel = (topic: Topic): string => TOPICS[topic][0];
-const DATE_TOPICS: readonly Topic[] = ["birth", "death", "arrest", "fir", "chargesheet", "bail", "cheque", "dishonour", "notice", "agreement", "termination", "loan", "payment", "delivery", "incident", "hearing", "order", "filing"];
+const DATE_TOPICS: readonly Topic[] = ["birth", "death", "arrest", "fir", "chargesheet", "bail", "cheque", "dishonour", "notice", "agreement", "termination", "loan", "payment", "delivery", "incident", "marriage", "examination", "statement", "report", "letter", "notification", "meeting", "service", "registration", "auction", "effect", "application", "hearing", "order", "filing"];
 const AMOUNT_TOPICS: readonly Topic[] = ["cheque", "rent", "deposit", "price", "invoice", "compensation", "loan", "outstanding", "payment"];
 
 /** Same length as the input, so positions carry over. */
@@ -132,7 +144,9 @@ const TITLE = "(?:Mr|Mrs|Ms|Dr|Shri|Sri|Smt|Kumari|Km|Late)";
 const WORD = "[A-Z][a-zA-Z']*[a-z][a-zA-Z']*|[A-Z]\\.|[A-Z]{3,}";
 const PERSON = new RegExp(`\\b${TITLE}\\.? +((?:${WORD})(?: +(?:${WORD})){0,3})`, "g");
 const CHILD = new RegExp(`((?:${WORD})(?: +(?:${WORD})){0,3}),? *(?:[SsDdWw]/[Oo]\\.?|son of|daughter of|wife of) *(?:${TITLE}\\.? +)*((?:${WORD})(?: +(?:${WORD})){0,3})`, "g");
-const NOT_A_NAME = /^(?:The|This|That|And|Of|In|On|By|For|Justice|Judge|Court|State|Union|Counsel|Advocate|Learned|Hon'ble|Section|Article|Act|Appellant|Respondent|Petitioner|Complainant|Accused|Defendant|Plaintiff|Cheque|Account|Nos?\.?|Dated?|Bank|Police|Station|Address|Place|Amount|Subject|Notice|Agreement|FIR|Versus|Vs?\.?)$/i;
+/** "accused No. 2 Ramesh Kulkarni", "PW-3, Suresh Patil": a role followed by at least two capitalised words. */
+const ROLE_NAME = new RegExp(`\\b(?:[Aa]ppellant|[Rr]espondent|[Pp]etitioner|[Cc]omplainant|[Aa]ccused|[Pp]laintiff|[Dd]efendant|[Cc]laimant|[Dd]eceased|[Ii]nformant|[Aa]pplicant|[Ww]itness|[Pp]rosecutrix|[Dd]river|[Oo]wner|PW|DW)(?:[ -]*[Nn]os?\\.?)?[ -]*\\d{0,3} ?[,:(-]? *(?:namely,? +|named +)?((?:${WORD})(?: +(?:${WORD})){1,3})`, "g");
+const NOT_A_NAME = /^(?:The|This|That|And|Of|In|On|By|For|Justice|Judge|Court|State|Union|Counsel|Advocate|Learned|Hon'ble|Section|Article|Act|Appellant|Respondent|Petitioner|Complainant|Accused|Defendant|Plaintiff|Cheque|Account|Nos?\.?|Dated?|Bank|Police|Station|Address|Place|Amount|Subject|Notice|Agreement|FIR|Versus|Vs|Constable|Head|Inspector|Enforcement|Directorate|Coalfields|Company|Corporation|Limited|Ltd|Pvt|Private|Board|Authority|Department|Government|University|India|Committee|Commission|Tribunal|High|Supreme|Trial|Sessions|Division|Bench|Officer|Director|Secretary|Criminal|Civil|Appeal|Petition|Special|Leave|No|To|From|With|Was|Is|Has|Had|Who|Shri|Smt|In|At|It|He|She|They|A|An|As|But|If|When|Which|IPC|CrPC|SCC|SCR|INSC|AIR|Not|Post|Management|Society|Trust|School|College|Insurance|Industries|Municipal|Council|Exhibit|Ex|Before|After|Original|Second|First|Vs?\.?)$/i;
 function cleanName(raw: string): string | undefined {
   const words = raw.replace(new RegExp(`^(?:${TITLE}\\.? +)+`), "").split(/ +/);
   const stop = words.findIndex(word => NOT_A_NAME.test(word));
@@ -168,6 +182,7 @@ export function extractFacts(document: FactDocument): CaseFacts {
     facts.sentences.push(whole);
     const people = (plain: string) => [...new Set([
       ...[...plain.matchAll(PERSON)].flatMap(match => cleanName(match[1]) ?? []),
+      ...[...plain.matchAll(ROLE_NAME)].flatMap(match => { const name = cleanName(match[1]); return name?.includes(" ") ? [name] : []; }),
       ...[...plain.matchAll(ROLES)].map(match => match[0][0].toUpperCase() + match[0].slice(1).toLowerCase()),
     ])].slice(0, 6);
     for (const date of findDates(whole.plain)) {
@@ -185,6 +200,10 @@ export function extractFacts(document: FactDocument): CaseFacts {
     for (const match of whole.plain.matchAll(PERSON)) {
       const name = cleanName(match[1]);
       if (name?.includes(" ")) facts.names.push({ name, sentence: around(match.index, match.index + match[0].length).sentence });
+    }
+    for (const match of whole.plain.matchAll(ROLE_NAME)) {
+      const name = cleanName(match[1]);
+      if (name?.includes(" ") && !facts.names.some(fact => fact.name === name && fact.sentence.start === whole.start && fact.sentence.page === page)) facts.names.push({ name, sentence: around(match.index, match.index + match[0].length).sentence });
     }
     for (const [kind, pattern] of REFERENCES) for (const match of whole.plain.matchAll(pattern)) {
       facts.references.push({ kind, raw: match[1], value: match[1].toUpperCase().replace(/ *OF */, "/").replace(/[ -]/g, ""), sentence: around(match.index, match.index + match[0].length).sentence });
