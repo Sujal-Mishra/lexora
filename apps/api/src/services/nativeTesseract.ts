@@ -21,16 +21,16 @@ export const NATIVE_TESSERACT = Object.freeze({
   pageTimeoutMs:45_000, stdoutBytes:8*1024*1024, stderrBytes:64*1024, perPageText:250_000,
 });
 
-type CommandOptions={input?:Buffer;signal?:AbortSignal;timeoutMs:number;stdoutLimit?:number;};
+type CommandOptions={input?:Buffer;signal?:AbortSignal;timeoutMs:number;stdoutLimit?:number;threads?:number;};
 type CommandResult={code:number|null;stdout:Buffer;stderr:Buffer};
-function childEnv():NodeJS.ProcessEnv {
+function childEnv(threads:number=NATIVE_TESSERACT.threads):NodeJS.ProcessEnv {
   // No app credentials, network token, NODE_OPTIONS or user-injected Tesseract config.
   const env:NodeJS.ProcessEnv={};
   for(const key of ["PATH","Path","SystemRoot","SYSTEMROOT","WINDIR","TEMP","TMP","TMPDIR","HOME","USERPROFILE","FONTCONFIG_PATH","FONTCONFIG_FILE"]) {
     if(process.env[key]!==undefined)env[key]=process.env[key];
   }
-  env.OMP_THREAD_LIMIT=String(NATIVE_TESSERACT.threads);
-  env.OMP_NUM_THREADS=String(NATIVE_TESSERACT.threads);
+  env.OMP_THREAD_LIMIT=String(threads);
+  env.OMP_NUM_THREADS=String(threads);
   if(process.platform!=="win32"){env.LANG="C.UTF-8";env.LC_ALL="C.UTF-8";}
   return env;
 }
@@ -44,7 +44,7 @@ export function runNativeCommand(executable:string,args:readonly string[],option
   return new Promise((resolve,reject)=>{
     let child:ReturnType<typeof spawn>;
     try{
-      child=spawn(executable,[...args],{cwd:dirname(executable),env:childEnv(),stdio:["pipe","pipe","pipe"],
+      child=spawn(executable,[...args],{cwd:dirname(executable),env:childEnv(options.threads),stdio:["pipe","pipe","pipe"],
         shell:false,windowsHide:true,detached:false});
     }catch{reject(new NativeOcrError("OCR_ENGINE_FAILURE","Native OCR process could not start."));return;}
     const output:Buffer[]=[];const errors:Buffer[]=[];
@@ -122,7 +122,7 @@ function remaining(deadlineMs:number,max:number):number{
 
 export class NativeTesseractSession {
   private initialized?:Promise<{executable:string;tessdata:string;version:string}>;
-  constructor(private readonly signal:AbortSignal,private readonly deadlineMs:number){}
+  constructor(private readonly signal:AbortSignal,private readonly deadlineMs:number,private readonly threads:number=NATIVE_TESSERACT.threads){}
   private async setup(){
     const {executable,tessdata}=nativePaths();
     try{
@@ -156,7 +156,7 @@ export class NativeTesseractSession {
     const {executable,tessdata}=await this.initialized;
     const result=await runNativeCommand(executable,["stdin","stdout","--tessdata-dir",tessdata,"-l",NATIVE_TESSERACT.languages,
       "--oem",String(NATIVE_TESSERACT.oem),"--psm",String(NATIVE_TESSERACT.psm),"-c","tessedit_create_tsv=1"],
-      {input:data,signal:this.signal,timeoutMs:remaining(this.deadlineMs,NATIVE_TESSERACT.pageTimeoutMs)});
+      {input:data,signal:this.signal,threads:this.threads,timeoutMs:remaining(this.deadlineMs,NATIVE_TESSERACT.pageTimeoutMs)});
     if(result.code!==0){
       // Only known decoder errors are permanent; never expose stderr or image/path details.
       const diagnostics=result.stderr.toString("utf8");

@@ -27,7 +27,7 @@ test("migrated PostgreSQL pgvector SQL, index generations and authenticated pass
     process.env.DATABASE_URL="postgresql://postgres:postgres@"+server.getServerConn()+"/postgres";
     process.env.LEXORA_AUTH_MODE="public";process.env.LEXORA_RETRIEVAL_ENABLED="1";
     const {default:app}=await import("../dist/app.js");
-    const {runOneRetrievalIndex,requestReindex}=await import("../dist/services/retrievalIndex.js");
+    const {runOneRetrievalIndex,requestReindex,nextRetrievalIndexDue}=await import("../dist/services/retrievalIndex.js");
     const {searchPassages,expandPassage}=await import("../dist/services/retrievalSearch.js");
     const {configureRetrievalEmbedder}=await import("../dist/routes/search.js");
     const {closeDatabase}=await import("../dist/db/index.js");
@@ -158,6 +158,29 @@ test("migrated PostgreSQL pgvector SQL, index generations and authenticated pass
       assert.equal((await q("select count(*)::int n from retrieval_children where document_id=$1",[bad])).rows[0].n,0);
       await q("update retrieval_indexes set next_attempt_at=now()-interval '1 second' where document_id=$1",[bad]);
       assert.equal(await runOneRetrievalIndex(embedder),"indexed");
+      // A long document is finished over several short runs; nothing is embedded twice or shown early.
+      assert.equal(await nextRetrievalIndexDue(),null);
+      const longText=Array.from({length:60},(_,n)=>"Paragraph "+(n+1)+". The synthetic lighthouse agreement number "+(n+1)+" was signed by both parties and kept on the record of the court. ".repeat(5)).join("\n\n");
+      const long=await document(alpha,longText,"Long");
+      assert.ok(await nextRetrievalIndexDue() instanceof Date);
+      const embedded=[];
+      const counting={...embedder,embedDocuments:async texts=>{embedded.push(...texts);await new Promise(r=>setTimeout(r,2));return embedder.embedDocuments(texts);}};
+      assert.equal(await runOneRetrievalIndex(counting,0),"partial");
+      const part=(await q("select status,attempts from retrieval_indexes where document_id=$1",[long])).rows[0];
+      assert.deepEqual(part,{status:"queued",attempts:0});assert.equal(embedded.length,8);
+      assert.equal((await searchPassages(alpha.tenantId,{query:"lighthouse"})).results.length,0);
+      // Work saved with a different model is discarded, never mixed.
+      const other=[];const changed={...embedder,embeddingSpace:"other-space",embedDocuments:async texts=>{other.push(...texts);await new Promise(r=>setTimeout(r,2));return embedder.embedDocuments(texts);}};
+      assert.equal(await runOneRetrievalIndex(changed,0),"partial");
+      assert.equal((await q("select count(*)::int n from retrieval_children where document_id=$1",[long])).rows[0].n,8);
+      embedded.length=0;let runs=0,state;
+      do{state=await runOneRetrievalIndex(counting,0);runs++;}while(state==="partial"&&runs<100);
+      assert.equal(state,"indexed");assert.ok(runs>1);
+      const stored=(await q("select count(*)::int n from retrieval_children where document_id=$1",[long])).rows[0].n;
+      assert.equal(embedded.length,stored);assert.equal(new Set(embedded).size,stored);
+      assert.ok((await searchPassages(alpha.tenantId,{query:"lighthouse"})).results.every(r=>r.documentId===long));
+      assert.ok((await searchPassages(alpha.tenantId,{query:"lighthouse"})).results.length>0);
+      assert.equal(await nextRetrievalIndexDue(),null);
       // A corrupted child cannot masquerade as a validated source citation.
       const unrelatedHit=(await searchPassages(alpha.tenantId,{query:"Article 21"})).results.find(r=>r.documentId===unrelated);
       assert.ok(unrelatedHit);

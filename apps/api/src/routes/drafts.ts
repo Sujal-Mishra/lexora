@@ -18,7 +18,7 @@ const createSchema=z.object({title,sourceDocumentId:uuid.optional()}).strict();
 const saveSchema=z.object({title,revision:z.number().int().min(0).max(2_000_000_000),content:z.unknown()}).strict();
 const createReferenceSchema=z.discriminatedUnion("kind",[
   metadata.extend({kind:z.literal("external")}).strict(),
-  z.object({kind:z.literal("source"),documentId:uuid,page:z.number().int().min(1).max(60),start:z.number().int().min(0).max(250_000),end:z.number().int().min(1).max(250_000)}).strict(),
+  z.object({kind:z.literal("source"),documentId:uuid,page:z.number().int().min(1).max(300),start:z.number().int().min(0).max(250_000),end:z.number().int().min(1).max(250_000)}).strict(),
 ]);
 const updateReferenceSchema=metadata.partial().extend({revision:z.number().int().min(0).max(2_000_000_000),reviewed:z.boolean().optional()}).strict();
 const reject=(status:400|403|404|409|503,message:string):never=>{throw new HTTPException(status,{message});};

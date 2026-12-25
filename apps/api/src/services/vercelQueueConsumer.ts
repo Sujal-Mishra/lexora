@@ -6,7 +6,8 @@ import {documentJobs} from "../db/schema.js";
 import {runOneDocumentJob,cleanupOneExpiredUpload} from "../worker.js";
 import {verifyConfiguredOcrRuntime} from "./remoteOcr.js";
 import {storageService} from "./storageService.js";
-import {consumeWake,queueEnabled} from "./hostedWake.js";
+import {consumeWake,indexQueueEnabled,queueEnabled,wakeIndexer} from "./hostedWake.js";
+import {nextRetrievalIndexDue} from "./retrievalIndex.js";
 
 const LOCK=73411485;
 let verifiedAt=0;
@@ -52,11 +53,18 @@ async function nextDue():Promise<Date|null>{
   const date=new Date(row.due);if(!Number.isFinite(date.getTime()))throw Error("Worker queue state unavailable");
   return date;
 }
+// Reading a document queues it for search in the same transaction. This only wakes the separate
+// indexing function; the recovery schedule passes here too, so a missed wake is sent again.
+async function wakeIndexerIfNeeded(messageId:string){
+  if(!indexQueueEnabled())return;
+  try{const due=await nextRetrievalIndexDue();if(due)await wakeIndexer("after-ocr:"+messageId,due);}
+  catch{console.warn("Lexora index wake deferred to recovery schedule");}
+}
 // Verified Vercel private queue trigger is the ingress trust boundary; the
 // SDK receives the trusted delivery and leases/acknowledges its message.
 export const consumeVercelQueue=handleCallback(
   async(message,metadata)=>{
-    await consumeWake(message,metadata,runUnderLock,nextDue);
+    if(await consumeWake(message,metadata,runUnderLock,nextDue)==="processed")await wakeIndexerIfNeeded(metadata.messageId);
   },
   {visibilityTimeoutSeconds:300,retry:(_error,metadata)=>metadata.deliveryCount>=5?{acknowledge:true}:{afterSeconds:Math.min(300,15*2**metadata.deliveryCount)}},
 );

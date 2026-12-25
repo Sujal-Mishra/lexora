@@ -8,6 +8,8 @@ import { SummaryPage } from './pages/summary';
 import {DraftsPage} from './pages/drafts/DraftsPage';
 const DraftEditorPage=React.lazy(()=>import('./pages/drafts/DraftEditorPage').then(module=>({default:module.DraftEditorPage})));
 import { SearchPage } from './pages/search';
+import { MattersPage } from './pages/matters/MattersPage';
+import { MatterPage } from './pages/matters/MatterPage';
 import { SettingsPage } from './pages/settings';
 import { PortalPage } from './pages/portal';
 import { LoginPage, RegisterPage, ForgotPasswordPage } from './pages/auth';
@@ -88,6 +90,8 @@ export const App: React.FC = () => {
           }
         />
 
+        <Route path="/matters" element={<ChambersLayout><MattersPage/></ChambersLayout>}/>
+        <Route path="/matters/:id" element={<ChambersLayout><MatterPage/></ChambersLayout>}/>
         <Route path="/drafts" element={<ChambersLayout><DraftsPage/></ChambersLayout>}/>
         <Route path="/drafts/:id" element={<ChambersLayout hideFooter><React.Suspense fallback={<div className="lx-route-state" role="status">Opening drafting workspace.</div>}><DraftEditorPage/></React.Suspense></ChambersLayout>}/>
         <Route path="/auth/login" element={<LoginPage />} />

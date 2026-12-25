@@ -64,3 +64,56 @@ test("chain delay bounded; failed continuation preserves database retry and peri
  assert.deepEqual(delays,[5,300]);
  assert.equal(await consumeWake(message,meta,run,async()=>new Date(Date.now()+1000),async()=>{throw Error("synthetic outage")},env),"processed");
 });
+
+import {readFileSync,mkdtempSync,writeFileSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import path from "node:path";
+import {indexQueueEnabled,wakeIndexer,consumeIndexWake,INDEX_QUEUE_TOPIC} from "../dist/services/hostedWake.js";
+import {fetchModel,uploadModel} from "../dist/hostedSearchModel.js";
+const indexEnv={...env,LEXORA_RETRIEVAL_ENABLED:"1"},indexMessage={version:1,kind:"index"},indexMeta={messageId:"msg_index",topicName:INDEX_QUEUE_TOPIC,deliveryCount:1};
+test("search indexing wake needs both the queue and passage search enabled, and carries no document data",async()=>{
+ assert.equal(indexQueueEnabled(env),false);assert.equal(indexQueueEnabled({...indexEnv,LEXORA_OCR_QUEUE_ENABLED:"0"}),false);assert.equal(indexQueueEnabled(indexEnv),true);
+ const sends=[];const publish=async(...args)=>sends.push(args);
+ assert.equal(await wakeIndexer("cause",new Date(),publish,env),false);
+ assert.equal(await wakeIndexer("cause",new Date(),publish,indexEnv),true);
+ assert.equal(await wakeIndexer("cause",new Date(Date.now()+900_000),publish,indexEnv),true);
+ assert.equal(sends.length,2);assert.equal(sends[0][0],INDEX_QUEUE_TOPIC);assert.deepEqual(sends[0][1],indexMessage);
+ assert.equal(sends[0][2].delaySeconds,undefined);assert.equal(sends[1][2].delaySeconds,300);
+ assert.equal(sends[0][2].idempotencyKey,sends[1][2].idempotencyKey);
+ assert.equal(await wakeIndexer("cause",new Date(),async()=>{throw Error("synthetic outage")},indexEnv),false);
+});
+test("an indexing wake works only when something is due and continues in a new function while work is left",async()=>{
+ const no=async()=>assert.fail("unexpected work");
+ assert.equal(await consumeIndexWake(indexMessage,indexMeta,no,no,no,env),"disabled");
+ for(const bad of [null,{},{...indexMessage,documentId:"x"},message])assert.equal(await consumeIndexWake(bad,indexMeta,no,no,no,indexEnv),"invalid");
+ assert.equal(await consumeIndexWake(indexMessage,meta,no,no,no,indexEnv),"invalid");
+ assert.equal(await consumeIndexWake(indexMessage,indexMeta,no,async()=>null,no,indexEnv),"idle");
+ let runs=0;const sends=[];const publish=async(...args)=>sends.push(args);
+ const dues=[new Date(Date.now()-1),new Date(Date.now()-1)];
+ assert.equal(await consumeIndexWake(indexMessage,indexMeta,async()=>{runs++},async()=>dues.shift()??null,publish,indexEnv),"processed");
+ assert.equal(runs,1);assert.equal(sends.length,1);
+ const last=[new Date(Date.now()-1)];
+ await consumeIndexWake(indexMessage,indexMeta,async()=>{runs++},async()=>last.shift()??null,no,indexEnv);assert.equal(runs,2);
+ // A document leased by another run, or waiting to be retried, is not touched early.
+ await consumeIndexWake(indexMessage,indexMeta,no,async()=>new Date(Date.now()+60_000),publish,indexEnv);
+ assert.ok(sends[1][2].delaySeconds>=59&&sends[1][2].delaySeconds<=60);
+ await assert.rejects(consumeIndexWake(indexMessage,indexMeta,async()=>{throw Error("model missing")},async()=>new Date(0),no,indexEnv),/model missing/);
+});
+test("hosted configuration keeps the indexer private and triggered by its own topic",()=>{
+ const config=JSON.parse(readFileSync(new URL("../../../vercel.json",import.meta.url),"utf8"));
+ const indexer=config.functions["api/search-queue.ts"];
+ assert.equal(indexer.experimentalTriggers[0].topic,INDEX_QUEUE_TOPIC);assert.equal(indexer.maxDuration,300);
+ assert.equal(config.functions["api/ocr-queue.ts"].experimentalTriggers[0].topic,OCR_QUEUE_TOPIC);
+ for(const fn of Object.values(config.functions))for(const key of ["includeFiles","excludeFiles"])assert.ok((fn[key]??"").length<=256);
+});
+test("only the approved model can be uploaded or placed in a build",async()=>{
+ const dir=mkdtempSync(path.join(tmpdir(),"lexora-model-")),before=process.env.BLOB_READ_WRITE_TOKEN;
+ process.env.BLOB_READ_WRITE_TOKEN="synthetic";
+ try{
+  writeFileSync(path.join(dir,"model-uint8.onnx"),"altered");
+  await assert.rejects(uploadModel(dir,{head:async()=>assert.fail(),put:async()=>assert.fail()}),/not the approved version/);
+  const body=()=>new Response("altered").body;
+  await assert.rejects(fetchModel(path.join(dir,"out"),{get:async()=>({statusCode:200,stream:body()})}),/not the approved version/);
+  await assert.rejects(fetchModel(path.join(dir,"out"),{get:async()=>null}),/not been uploaded/);
+ }finally{rmSync(dir,{recursive:true});if(before===undefined)delete process.env.BLOB_READ_WRITE_TOKEN;else process.env.BLOB_READ_WRITE_TOKEN=before;}
+});

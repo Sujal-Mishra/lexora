@@ -13,7 +13,7 @@ export const sourceInput=z.object({
   sourceUrl:z.string().url().max(1000),officialUrl:z.string().url().max(1000).nullable(),datasetUrl:z.string().url().max(1000),metadataUrl:z.string().url().max(1000),
   license:z.literal("CC-BY-4.0"),attribution:z.string().min(20).max(2000),sourceEdition:key,accessedAt:date,sourceSha256:hash,totalSourcePages:z.number().int().min(1).max(10000),
   sourceCoverage:z.enum(["excerpt","full-text-layer"]),
-  pages:z.array(z.object({page:z.number().int().positive(),text:z.string().min(1).max(20000)}).strict()).min(1).max(20),
+  pages:z.array(z.object({page:z.number().int().positive(),text:z.string().min(1).max(20000)}).strict()).min(1).max(100),
 }).strict().superRefine((x,ctx)=>{
   const reject=(message:string)=>ctx.addIssue({code:"custom",message});
   if(x.decisionDate.slice(0,4)!==String(x.year))reject("Decision year mismatch");

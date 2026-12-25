@@ -4,6 +4,8 @@ import { Search as SearchIcon, ArrowUpRight } from "lucide-react";
 import {documentsApi} from "../../services/documentsApi";
 import {retrievalApi} from "../../services/retrievalApi";
 import {PassageSearch} from "./PassageSearch";
+import {PrecedentSearch} from "./PrecedentSearch";
+import {precedentsApi,type PrecedentCorpus} from "../../services/precedentsApi";
 import type {LegalDocument} from "../../types";
 import { PageHeading, EditorialState, EditorialStatus } from "../../components/molecules/Editorial";
 function DocumentSearch(){
@@ -13,7 +15,8 @@ function DocumentSearch(){
 }
 export function SearchPage() {
   const [enabled, setEnabled] = useState(false);
-  const [view, setView] = useState<"documents" | "passages">("documents");
+  const [view, setView] = useState<"documents" | "passages" | "judgments">("documents");
+  const [corpus, setCorpus] = useState<PrecedentCorpus>();
   useEffect(() => {
     const abort = new AbortController();
     retrievalApi.enabled(abort.signal).then(value => {
@@ -21,15 +24,19 @@ export function SearchPage() {
     }).catch(() => {
       if (!abort.signal.aborted) setEnabled(false);
     });
+    precedentsApi.corpus(abort.signal).then(value => {
+      if (!abort.signal.aborted && value.enabled && value.judgments) setCorpus(value);
+    }).catch(() => { /* The judgments tab stays hidden when the corpus is unavailable. */ });
     return () => abort.abort();
   }, []);
   return <div className="lx-page lx-page-narrow">
-    <PageHeading kicker="Chambers research" title="Search." description="Find passages, titles and courts in your own repository."/>
-    {enabled && <div className="lx-search-view" role="group" aria-label="Search view">
+    <PageHeading kicker="Chambers research" title="Search." description="Find passages in your own documents and in Supreme Court judgments."/>
+    {(enabled || corpus) && <div className="lx-search-view" role="group" aria-label="Search view">
       <button type="button" className={view === "documents" ? "is-active" : ""} aria-pressed={view === "documents"} onClick={() => setView("documents")}>Documents</button>
-      <button type="button" className={view === "passages" ? "is-active" : ""} aria-pressed={view === "passages"} onClick={() => setView("passages")}>Passages</button>
+      {enabled && <button type="button" className={view === "passages" ? "is-active" : ""} aria-pressed={view === "passages"} onClick={() => setView("passages")}>Passages</button>}
+      {corpus && <button type="button" className={view === "judgments" ? "is-active" : ""} aria-pressed={view === "judgments"} onClick={() => setView("judgments")}>Supreme Court judgments</button>}
     </div>}
-    {view === "passages" && enabled ? <PassageSearch/> : <DocumentSearch/>}
+    {view === "judgments" && corpus ? <PrecedentSearch corpus={corpus}/> : view === "passages" && enabled ? <PassageSearch/> : <DocumentSearch/>}
   </div>;
 }
 export const Search = SearchPage;

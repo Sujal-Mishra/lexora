@@ -8,6 +8,8 @@ import { documentRoutes } from "./routes/documents.js";
 import { summaryRoutes } from "./routes/summaries.js";
 import { searchRoutes } from "./routes/search.js";
 import { draftRoutes } from "./routes/drafts.js";
+import { precedentRoutes } from "./routes/precedents.js";
+import { matterRoutes } from "./routes/matters.js";
 import { getDbStatus } from "./db/index.js";
 import { authMiddleware, allowedWebOrigin, type AuthVariables } from "./middlewares/auth.js";
 
@@ -44,6 +46,8 @@ api.route("/documents", documentRoutes);
 api.route("/summaries", summaryRoutes);
 api.route("/search", searchRoutes);
 api.route("/drafts", draftRoutes);
+api.route("/precedents", precedentRoutes);
+api.route("/matters", matterRoutes);
 app.route("/api", api);
 app.route("/", api);
 

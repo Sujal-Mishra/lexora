@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import type { PGlite } from "@electric-sql/pglite";
+import { openPglite, openPostgres, type PrecedentDb } from "./database.js";
 import { chunkLegalDocument,readSourceSpans,type PageSpan,type ChunkPage } from "../services/legalChunker.js";
 import { citationKeys, normalizeSearchText, lexicalTerms, termFrequencies } from "../services/retrievalLexical.js";
 import type { RetrievalEmbedder } from "../services/retrievalIndex.js";
@@ -10,6 +10,7 @@ import { sourceInput, searchInput, type PublicSearch } from "./types.js";
 const sha=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const neutralKey=(s:string)=>normalizeSearchText(s).replace(/[^\p{L}\p{N}]/gu,"");
 const ID=/^[a-f0-9]{64}$/;
+const MAX_CASE_CHUNKS=1000;
 type Ranked={id:string;score:number};
 type Row={id:string;edition_id:string;text:string;spans:PageSpan[];pages:ChunkPage[];title:string;country:string;jurisdiction:string;court:string;bench:string;bench_status:string;court_level:string;decision_year:number;decision_date:Date|string;neutral_citation:string;case_id:string;reporter_citation:string|null;language:string;statutes:unknown;topics:unknown;source_url:string;official_url:string|null;dataset_url:string;metadata_url:string;source_sha256:string;text_sha256:string;source_edition:string;source_accessed_at:Date|string;license:string;attribution:string;total_source_pages:number;source_coverage:string;collection:string;case_key:string};
 const NOTE="Selected source editions only; no completeness, current precedential status, subsequent history, or legal advice. Verify original judgment and applicable law.";
@@ -25,14 +26,12 @@ function evidence(row:Row){
     text:row.text,spans:row.spans,source:{url:row.source_url,officialUrl:row.official_url,datasetUrl:row.dataset_url,metadataUrl:row.metadata_url,sha256:row.source_sha256,textSha256:row.text_sha256,edition:row.source_edition,accessedAt:row.source_accessed_at,license:row.license,attribution:row.attribution,totalSourcePages:row.total_source_pages,coverage:row.source_coverage}};
 }
 export class PublicPrecedentStore {
-  private constructor(private readonly db:PGlite, private readonly collection:"dattam_aws_sci"|"synthetic"){}
-  /** Dedicated local database; no private DB driver, DATABASE_URL or network credentials. */
-  static async open(options:{directory?:string;synthetic?:boolean}={}):Promise<PublicPrecedentStore>{
+  private constructor(private readonly db:PrecedentDb, private readonly collection:"dattam_aws_sci"|"synthetic"){}
+  /** Dedicated corpus database only: embedded PGlite, or a separate PostgreSQL database that holds no chambers tables. */
+  static async open(options:{directory?:string;connectionString?:string;synthetic?:boolean}={}):Promise<PublicPrecedentStore>{
     if(process.env.LEXORA_PUBLIC_PRECEDENT_ENABLED!=="1")throw new Error("Public precedent preview disabled");
     if(options.directory&&!isAbsolute(options.directory))throw new Error("Absolute dedicated corpus directory required");
-    const {PGlite}=await import("@electric-sql/pglite");
-    const {vector}=await import("@electric-sql/pglite-pgvector");
-    const db=await PGlite.create(options.directory||"memory://",{extensions:{vector}});
+    const db=options.connectionString?openPostgres(options.connectionString):await openPglite(options.directory);
     try{
       const {rows}=await db.query<{private_schema:boolean;public_schema:boolean}>(`select to_regclass('public.tenants') is not null or to_regclass('public.documents') is not null as private_schema, to_regclass('public.public_precedent_case') is not null as public_schema`);
       if(rows[0].private_schema)throw new Error("Refuse private application database");
@@ -52,7 +51,7 @@ export class PublicPrecedentStore {
     if(current?.withdrawn_at)throw new Error("Withdrawn case cannot be reingested");
     if(current?.active)return {caseKey,editionId,status:"unchanged",chunks:0};
     const chunks=chunkLegalDocument(source.pages,{documentId:editionId,tokenCounter:embedder.tokenCounter,targetTokens:256,maxTokens:384});
-    if(chunks.requiresTokenizerVerification||chunks.children.length===0||chunks.children.length>300)throw new Error("No bounded verified chunks");
+    if(chunks.requiresTokenizerVerification||chunks.children.length===0||chunks.children.length>MAX_CASE_CHUNKS)throw new Error("No bounded verified chunks");
     const vectors:string[]=[];
     for(let i=0;i<chunks.children.length;i+=8){
       const batch=chunks.children.slice(i,i+8), result=await embedder.embedDocuments(batch.map(c=>c.embeddingText));
@@ -81,6 +80,12 @@ export class PublicPrecedentStore {
       }
       return {caseKey,editionId,status:"indexed",chunks:chunks.children.length};
     });
+  }
+  /** Corpus size for the interface; counts only what search can actually return. */
+  async stats(){
+    const {rows}=await this.db.query<{judgments:number;passages:number;fromYear:number|null;toYear:number|null}>(`select count(distinct c.id)::int judgments,count(ch.id)::int passages,min(e.decision_year)::int "fromYear",max(e.decision_year)::int "toYear"
+      from public_precedent_case c join public_precedent_edition e on e.case_key=c.id and e.active left join public_precedent_chunk ch on ch.edition_id=e.id where c.collection=$1 and c.withdrawn_at is null`,[this.collection]);
+    return rows[0];
   }
   async takeDown(caseKey:string,reasonCode:string){
     if(!ID.test(caseKey)||!["rights","privacy","source-withdrawn","verified-error"].includes(reasonCode))throw new Error("Invalid takedown");
@@ -111,18 +116,22 @@ export class PublicPrecedentStore {
   async search(request:unknown,embedder?:RetrievalEmbedder){
     const q=searchInput.parse(request);
     const terms=[...new Set(lexicalTerms(q.query))].slice(0,24),keys=citationKeys(q.query).filter(k=>!citationKeys(q.query).some(o=>o.startsWith(k+"("))).slice(0,16);
+    // A full question that merely mentions a section is ranked on its whole content; a bare provision or any case citation still goes first.
+    const priorityKeys=q.mode==="hybrid"&&terms.length>3?keys.filter(key=>!/^(?:section|article):/.test(key)):keys;
     const scope=this.scope(q),t=scope.params.length+1,k=t,n=t+1;
     const active=`select ch.id,ch.term_count,ch.citations,ch.embedding,ch.edition_id,e.model_space,c.neutral_key,c.docket_key from public_precedent_chunk ch join public_precedent_edition e on e.id=ch.edition_id join public_precedent_case c on c.id=e.case_key where ${scope.where}`;
     const vector=q.mode!=="lexical"?(embedder?checkedVector((await embedder.embedQueries([q.query]))[0]):(()=>{throw new Error("Public model unavailable")})()):null;
     return this.db.transaction(async tx=>{
       const lex=q.mode!=="semantic"?(await tx.query<Ranked>(`with active as materialized (${active}), stats as(select count(*)::float8 n,coalesce(avg(term_count),1)::float8 avgdl from active), m as(select a.id,a.term_count,p.term,p.tf::float8 tf from active a join public_precedent_term p on p.chunk_id=a.id where p.term in(select jsonb_array_elements_text($${t}::jsonb))), df as(select term,count(*)::float8 df from m group by term)
       select m.id,sum(ln(1+(s.n-f.df+0.5)/(f.df+0.5))*m.tf*2.2/(m.tf+1.2*(0.25+0.75*m.term_count/greatest(s.avgdl,1))))::float8 score from m join df f using(term) cross join stats s group by m.id order by score desc,m.id limit 80`,[...scope.params,JSON.stringify(terms)])).rows:[];
-      const exact=(await tx.query<Ranked>(`with active as materialized (${active}) select id,(case when neutral_key=$${n} or docket_key=$${n} then 10 else 1 end)::float8 score from active where neutral_key=$${n} or docket_key=$${n} or citations && ARRAY(select jsonb_array_elements_text($${k}::jsonb)) order by score desc,id limit 80`,[...scope.params,JSON.stringify(keys),neutralKey(q.query)])).rows;
-      const semantic=vector&&embedder?(await tx.query<Ranked>(`with active as materialized (${active}) select id,(1-(embedding <=> $${scope.params.length+1}::vector))::float8 score from active where model_space=$${scope.params.length+2} order by embedding <=> $${scope.params.length+1}::vector,id limit 80`,[...scope.params,vector,embedder.embeddingSpace])).rows:[];
-      // Semantic-first is the default; independent lexical and optional experimental hybrid retain distinct channels.
+      // Nothing in the query exists in the corpus. Devanagari is left to the cross-language model.
+      const unknown=q.mode==='hybrid'&&!lex.length&&!/[\u0900-\u097f]/.test(q.query);
+      const exact=(await tx.query<Ranked>(`with active as materialized (${active}) select id,(case when neutral_key=$${n} or docket_key=$${n} then 10 else 1 end)::float8 score from active where neutral_key=$${n} or docket_key=$${n} or citations && ARRAY(select jsonb_array_elements_text($${k}::jsonb)) order by score desc,id limit 80`,[...scope.params,JSON.stringify(priorityKeys),neutralKey(q.query)])).rows;
+      const semantic=vector&&embedder&&!unknown?(await tx.query<Ranked>(`with active as materialized (${active}) select id,(1-(embedding <=> $${scope.params.length+1}::vector))::float8 score from active where model_space=$${scope.params.length+2} order by embedding <=> $${scope.params.length+1}::vector,id limit 80`,[...scope.params,vector,embedder.embeddingSpace])).rows:[];
+      // Semantic-first is the default; lexical stays independent; hybrid blends both evenly (measured better than either weighting towards meaning).
       // Exact citation/docket identity is a stronger primary priority, never inferred legal authority.
       const fused=new Map<string,{id:string;score:number;exact:boolean;semanticRank:number|null;lexicalRank:number|null}>();
-      for(const [ranked,weight] of [[lex,1],[semantic,q.mode==="hybrid"?4:1],[exact,2]] as const)ranked.forEach((item,i)=>{
+      for(const [ranked,weight] of [[lex,1],[semantic,1],[exact,2]] as const)ranked.forEach((item,i)=>{
         const r=fused.get(item.id)||{id:item.id,score:0,exact:false,semanticRank:null,lexicalRank:null};
         r.score+=weight/(61+i);r.exact ||= ranked===exact;
         if(ranked===semantic)r.semanticRank=i+1;if(ranked===lex)r.lexicalRank=i+1;
@@ -131,7 +140,7 @@ export class PublicPrecedentStore {
       const ranks=[...fused.values()].sort((a,b)=>Number(b.exact)-Number(a.exact)||b.score-a.score||a.id.localeCompare(b.id)).slice(0,q.limit);
       const rows=await tx.query<Row>(`select e.*,ch.id,ch.edition_id,ch.text,ch.spans,c.collection,c.country,c.jurisdiction,c.court,c.neutral_citation,c.case_id from public_precedent_chunk ch join public_precedent_edition e on e.id=ch.edition_id join public_precedent_case c on c.id=e.case_key where ${scope.where} and ch.id in(select jsonb_array_elements_text($${scope.params.length+1}::jsonb))`,[...scope.params,JSON.stringify(ranks.map(r=>r.id))]);
       const lookup=new Map(rows.rows.map(r=>[r.id,r]));
-      return {preview:true,collection:this.collection,country:q.country,mode:q.mode==="hybrid"&&!semantic.length?"lexical":q.mode,requestedMode:q.mode,rankPolicy:q.mode==="semantic"?"semantic-first-exact-priority":q.mode==="lexical"?"bm25-exact-priority":"experimental-dense-weighted-rrf-exact-priority",notice:NOTE,results:ranks.map(rank=>{const row=lookup.get(rank.id);if(!row)throw new Error("Snapshot mismatch");return {...evidence(row),rank};})};
+      return {preview:true,collection:this.collection,country:q.country,mode:q.mode==="hybrid"&&!semantic.length?"lexical":q.mode,requestedMode:q.mode,rankPolicy:q.mode==="semantic"?"semantic-first-exact-priority":q.mode==="lexical"?"bm25-exact-priority":"even-rrf-exact-priority",notice:NOTE,results:ranks.map(rank=>{const row=lookup.get(rank.id);if(!row)throw new Error("Snapshot mismatch");return {...evidence(row),rank};})};
     });
   }
   /** Exact neutral case ID lookup only. Explicitly not a timeline or subsequent-treatment report. */

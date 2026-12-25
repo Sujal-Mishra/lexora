@@ -5,6 +5,8 @@ type PublishOptions=SendOptions & {region?:VercelRegion};
 export const OCR_QUEUE_TOPIC="lexora-ocr-wake-v1";
 export const OCR_RECOVERY_NAME="lexora-ocr-recovery";
 export const OCR_RECOVERY_CRON="*/30 * * * *";
+export const INDEX_QUEUE_TOPIC="lexora-index-wake-v1";
+const INDEX_WAKE=Object.freeze({version:1,kind:"index"});
 const WAKE=Object.freeze({version:1,kind:"wake"});
 const digest=(value:string)=>createHash("sha256").update(value).digest("hex");
 type Publish= (topic:string,message:unknown,options:PublishOptions)=>Promise<unknown>;
@@ -19,6 +21,9 @@ export function queueEnabled(env:NodeJS.ProcessEnv=process.env):boolean{
 }
 export function producerEnabled(env:NodeJS.ProcessEnv=process.env):boolean{
   return queueEnabled(env)&&env.LEXORA_HOSTED_INGESTION_READY?.trim()==="1";
+}
+export function indexQueueEnabled(env:NodeJS.ProcessEnv=process.env):boolean{
+  return queueEnabled(env)&&env.LEXORA_RETRIEVAL_ENABLED?.trim()==="1";
 }
 async function realPublish(topic:string,body:unknown,options:PublishOptions){
   const {send}=await import("@vercel/queue");
@@ -67,5 +72,33 @@ export async function consumeWake(message:unknown,metadata:DeliveryMetadata,run:
     try{await publish(OCR_QUEUE_TOPIC,WAKE,options("lexora-recovery-"+digest(receipt),delay));}
     catch{console.warn("Lexora OCR continuation deferred to recovery schedule");}
   }
+  return "processed";
+}
+
+const delayUntil=(due:Date)=>{
+  const seconds=Math.ceil((due.getTime()-Date.now())/1000);
+  if(!Number.isFinite(seconds))throw Error("Invalid queue due time");
+  return Math.max(0,Math.min(300,seconds));
+};
+/**
+ * Wake the search indexer. The retrieval_indexes table is the durable queue, so a lost wake only delays
+ * indexing until the next one; the recovery schedule sends one at least every 30 minutes while work waits.
+ */
+export async function wakeIndexer(cause:string,due:Date,publish:Publish=realPublish,env:NodeJS.ProcessEnv=process.env):Promise<boolean>{
+  if(!indexQueueEnabled(env))return false;
+  try{await publish(INDEX_QUEUE_TOPIC,INDEX_WAKE,options("lexora-index-"+digest(cause),delayUntil(due)));return true;}
+  catch{console.warn("Lexora index wake deferred to recovery schedule");return false;}
+}
+/**
+ * One delivery indexes documents until its time budget ends, then wakes a fresh function if any are left.
+ * A duplicate delivery is harmless: each document is claimed under a database lease.
+ */
+export async function consumeIndexWake(message:unknown,metadata:DeliveryMetadata,work:()=>Promise<void>,nextDue:NextDue,publish:Publish=realPublish,env:NodeJS.ProcessEnv=process.env):Promise<"disabled"|"invalid"|"idle"|"processed">{
+  if(!indexQueueEnabled(env))return "disabled";
+  const data=record(message);
+  if(metadata.topicName!==INDEX_QUEUE_TOPIC||!opaque(metadata.messageId)||!data||data.version!==1||data.kind!=="index"||Object.keys(data).length!==2)return "invalid";
+  let due=await nextDue();if(!due)return "idle";
+  if(due.getTime()<=Date.now()){await work();due=await nextDue();}
+  if(due)await wakeIndexer("chain:"+metadata.messageId,due,publish,env);
   return "processed";
 }

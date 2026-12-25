@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "vite",
   "installCommand": "npm ci --prefix apps/api --workspaces=false --no-audit --no-fund && npm ci --prefix apps/web --workspaces=false --no-audit --no-fund",
-  "buildCommand": "npm --prefix apps/api run build && npm --prefix apps/web run build",
+  "buildCommand": "npm --prefix apps/api run build && node apps/api/dist/hostedSearchModel.js fetch && npm --prefix apps/web run build",
   "outputDirectory": "apps/web/dist",
   "rewrites": [
     {
@@ -30,6 +30,10 @@
     }
   ],
   "functions": {
+    "api/index.ts": {
+      "includeFiles": "apps/api/.e5-assets/**",
+      "excludeFiles": "apps/api/node_modules/{onnxruntime-node/bin/napi-v6/{darwin,win32}/**,onnxruntime-node/bin/napi-v6/linux/arm64/**,tokenizers/*.{darwin,win32,android,linux-arm,linux-x64-musl}*,@electric-sql/**}"
+    },
     "api/ocr-queue.ts": {
       "maxDuration": 300,
       "regions": [
@@ -40,6 +44,23 @@
         {
           "type": "queue/v2beta",
           "topic": "lexora-ocr-wake-v1",
+          "maxConcurrency": 1,
+          "retryAfterSeconds": 60,
+          "maxDeliveries": 5
+        }
+      ]
+    },
+    "api/search-queue.ts": {
+      "maxDuration": 300,
+      "regions": [
+        "iad1"
+      ],
+      "includeFiles": "apps/api/.e5-assets/**",
+      "excludeFiles": "apps/api/node_modules/{onnxruntime-node/bin/napi-v6/{darwin,win32}/**,onnxruntime-node/bin/napi-v6/linux/arm64/**,tokenizers/*.{darwin,win32,android,linux-arm,linux-x64-musl}*,@electric-sql/**}",
+      "experimentalTriggers": [
+        {
+          "type": "queue/v2beta",
+          "topic": "lexora-index-wake-v1",
           "maxConcurrency": 1,
           "retryAfterSeconds": 60,
           "maxDeliveries": 5
