@@ -31,7 +31,7 @@
   ],
   "functions": {
     "api/index.ts": {
-      "includeFiles": "apps/api/.e5-assets/**",
+      "includeFiles": "apps/api/{package.json,.e5-assets/**,dist/**}",
       "excludeFiles": "apps/api/node_modules/{onnxruntime-node/bin/napi-v6/{darwin,win32}/**,onnxruntime-node/bin/napi-v6/linux/arm64/**,tokenizers/*.{darwin,win32,android,linux-arm,linux-x64-musl}*,@electric-sql/**}"
     },
     "api/ocr-queue.ts": {

@@ -19,6 +19,8 @@ const words = (plain: string) => new Set([...plain.toLowerCase().matchAll(/\p{L}
 class Similarity {
   private readonly seen = new Map<string, number>();
   private readonly cache = new Map<string, Set<string>>();
+  private readonly weights = new Map<string, number>();
+  private readonly totals = new Map<Set<string>, number>();
   constructor(private readonly sentences: readonly Sentence[]) {
     for (const sentence of sentences) for (const word of this.words(sentence.plain)) this.seen.set(word, (this.seen.get(word) ?? 0) + 1);
   }
@@ -27,21 +29,34 @@ class Similarity {
     if (!value) this.cache.set(plain, value = words(plain));
     return value;
   }
-  weight(word: string) { return Math.log(1 + (this.sentences.length + 1) / ((this.seen.get(word) ?? 0) + 0.5)); }
+  weight(word: string) {
+    let value = this.weights.get(word);
+    if (value === undefined) this.weights.set(word, value = Math.log(1 + (this.sentences.length + 1) / ((this.seen.get(word) ?? 0) + 0.5)));
+    return value;
+  }
+  private total(words: Set<string>) {
+    let value = this.totals.get(words);
+    if (value === undefined) { value = 0; for (const word of words) value += this.weight(word); this.totals.set(words, value); }
+    return value;
+  }
   /** Share of the shorter text's meaning-bearing words found in the other. */
   compare(a: string, b: string): { score: number; both: number; shared: number } {
     const left = this.words(a), right = this.words(b);
-    let common = 0, sumLeft = 0, sumRight = 0, shared = 0;
-    for (const word of left) { const weight = this.weight(word); sumLeft += weight; if (right.has(word)) { common += weight; shared++; } }
-    for (const word of right) sumRight += this.weight(word);
+    const sumLeft = this.total(left), sumRight = this.total(right);
+    let common = 0, shared = 0;
+    for (const word of left) if (right.has(word)) { common += this.weight(word); shared++; }
     return { score: common / (Math.min(sumLeft, sumRight) || 1), both: common / (Math.max(sumLeft, sumRight) || 1), shared };
   }
 }
+/** Large matters compare each fact with thousands of others: work a value out once per fact. */
+function once<K extends object, V>(work: (key: K) => V): (key: K) => V {
+  const known = new WeakMap<K, { value: V }>();
+  return key => { let entry = known.get(key); if (!entry) known.set(key, entry = { value: work(key) }); return entry.value; };
+}
 /** The words around a fact: long pleadings pack several events into one sentence. */
-const nearby = (fact: { at: number; sentence: Sentence }) => fact.sentence.plain.slice(Math.max(0, fact.at - 130), fact.at + 130);
+const nearby = once((fact: { at: number; sentence: Sentence }) => fact.sentence.plain.slice(Math.max(0, fact.at - 130), fact.at + 130));
 
-export function buildTimeline(facts: readonly CaseFacts[]): TimelineEvent[] {
-  const similarity = new Similarity(facts.flatMap(item => item.sentences));
+export function buildTimeline(facts: readonly CaseFacts[], similarity = new Similarity(facts.flatMap(item => item.sentences))): TimelineEvent[] {
   const events: Array<TimelineEvent & { topic: Topic; texts: string[] }> = [];
   const byDate = new Map<string, typeof events>();
   for (const fact of facts.flatMap(item => item.dates)) {
@@ -74,23 +89,23 @@ const SLIP = { onceFactor: 0.4, amountFactor: 0.3, otherTopic: 0.3, repeated: 0.
 /** One digit wrong, two neighbouring digits swapped, or day and month exchanged. */
 function oneSlipApart(a: string, b: string): boolean {
   const flat = (iso: string) => iso.slice(8) + iso.slice(5, 7) + iso.slice(0, 4);
-  return editDistance(flat(a), flat(b)) === 1 || a.slice(0, 4) === b.slice(0, 4) && a.slice(5, 7) === b.slice(8) && a.slice(8) === b.slice(5, 7);
+  return oneEditApart(flat(a), flat(b)) || a.slice(0, 4) === b.slice(0, 4) && a.slice(5, 7) === b.slice(8) && a.slice(8) === b.slice(5, 7);
 }
 /** One digit wrong, missing or swapped in a figure long enough for that to be unlikely by chance. */
-const oneDigitApart = (a: number, b: number) => Math.min(a, b) >= 1000 && editDistance(String(a), String(b)) === 1;
+const oneDigitApart = (a: number, b: number) => Math.min(a, b) >= 1000 && oneEditApart(String(a), String(b));
 const COURTS: ReadonlyArray<[string, RegExp]> = [
   ["single", /\bsingle (?:judge|bench)\b/gi], ["division", /\bdivision bench\b/gi], ["high", /\bhigh court\b/gi],
   ["trial", /\b(?:trial court|trial judge|sessions (?:judge|court)|magistrate|district (?:judge|court)|civil judge|family court|rent controller)\b/gi],
   ["tribunal", /\b(?:tribunal|commission|nclt|nclat|ncdrc|aptel|ngt|arbitrator)\b/gi], ["supreme", /\b(?:this court|supreme court|apex court)\b/gi],
 ];
-function court(fact: DateFact): string | undefined {
+const court = once((fact: DateFact): string | undefined => {
   let best: string | undefined, distance = 110;
   for (const [name, pattern] of COURTS) for (const match of fact.sentence.plain.matchAll(pattern)) {
     const gap = match.index <= fact.at ? fact.at - match.index - match[0].length : match.index - fact.at - fact.raw.length;
     if (gap >= 0 && gap < distance) { distance = gap; best = name; }
   }
   return best;
-}
+});
 const sameCourt = (a?: string, b?: string) => !a || !b || a === b || [a, b].includes("high") && (a + b).match(/single|division/) !== null;
 const AMOUNTS: Partial<Record<Topic, number>> = { cheque: 0.45, rent: 0.45, deposit: 0.45, price: 0.45, invoice: 0.5, compensation: 0.55, loan: 0.5, outstanding: 0.55, payment: 0.6 };
 const PERSONAL: ReadonlySet<Topic> = new Set<Topic>(["birth", "death", "arrest"]);
@@ -103,19 +118,29 @@ const ACTIONS: ReadonlyArray<[string, RegExp]> = [
   ["visited", /\b(?:conducted|inspected|visited|carried out|held)\b/gi], ["granted", /\b(?:granted|approved|sanctioned|allowed)\b/gi], ["answered", /\brepl(?:y|ied)\b/gi],
   ["presented", /\b(?:presented|deposited|encashed)\b/gi], ["expired", /\b(?:expir\w+|valid (?:till|until|upto)|ends?)\b/gi],
 ];
-function action(fact: DateFact): string | undefined {
+const action = once((fact: DateFact): string | undefined => {
   let best: string | undefined, distance = 60;
   for (const [name, pattern] of ACTIONS) for (const match of fact.sentence.plain.matchAll(pattern)) {
     const gap = match.index <= fact.at ? fact.at - match.index - match[0].length : (match.index - fact.at) * 1.5;
     if (gap >= 0 && gap < distance) { distance = gap; best = name; }
   }
   return best;
-}
-const identifiers = (sentence: Sentence) => new Set([
+});
+const identifiers = once((sentence: Sentence) => new Set([
   ...[...sentence.plain.matchAll(/\b(?:no|number|nos)\.? *:? *([A-Z0-9][\w/-]*\d[\w/-]*)/gi)].map(match => match[1]),
   // On a printed form the number can sit far from its "No.": RC0092026A0004.
   ...[...sentence.plain.matchAll(/\b[A-Z]{2,4}[O\d]{5,}[A-Z]?\d{3,}\b/g)].map(match => match[0]),
-].map(value => value.toLowerCase().replace(/^(rc)o/, "$10")));
+].map(value => value.toLowerCase().replace(/^(rc)o/, "$10"))));
+
+/** Same answer as editDistance(a, b) === 1, without building the table. */
+export function oneEditApart(a: string, b: string): boolean {
+  if (a === b || Math.abs(a.length - b.length) > 1) return false;
+  let from = 0, left = a.length, right = b.length;
+  while (from < left && from < right && a[from] === b[from]) from++;
+  while (left > from && right > from && a[left - 1] === b[right - 1]) { left--; right--; }
+  if (left - from <= 1 && right - from <= 1) return true;
+  return left - from === 2 && right - from === 2 && a[from] === b[from + 1] && a[from + 1] === b[from];
+}
 
 export function editDistance(a: string, b: string): number {
   // Counts a swap of neighbouring characters (123 / 132) as one edit.
@@ -127,26 +152,33 @@ export function editDistance(a: string, b: string): number {
   }
   return rows[a.length][b.length];
 }
+const nameWords = (name: string) => name.toLowerCase().split(" ");
 function similarNames(a: string, b: string): boolean {
-  const left = a.toLowerCase().split(" "), right = b.toLowerCase().split(" ");
+  const left = nameWords(a), right = nameWords(b);
   if (left.length !== right.length || left.length < 2) return false;
   const different = left.flatMap((word, i) => word === right[i] ? [] : [[word, right[i]]]);
   if (different.length !== 1) return false;
   const [one, two] = different[0], shortest = Math.min(one.length, two.length);
-  return shortest >= 4 && editDistance(one, two) <= (shortest >= 7 ? 2 : 1);
+  return shortest >= 4 && Math.abs(one.length - two.length) <= 2 && editDistance(one, two) <= (shortest >= 7 ? 2 : 1);
 }
 
 type Pair<T> = { a: T; b: T; strong: boolean };
 /** Joins linked pairs into one finding, so three records with two dates read as one conflict. */
 function group<T extends { sentence: Sentence }>(pairs: Array<Pair<T>>, value: (fact: T) => string, describe: { kind: ConflictKind; label: string; note: string }): Conflict[] {
-  const clusters: Array<{ facts: Set<T>; strong: boolean }> = [];
+  // The newest facts and clusters sit last, so linking a pair costs the same however large its cluster is.
+  type Cluster = { facts: Set<T>; strong: boolean; order: number };
+  const clusters = new Set<Cluster>(), home = new Map<T, Cluster>();
+  let order = 0;
   for (const { a, b, strong } of pairs) {
-    const linked = clusters.filter(cluster => cluster.facts.has(a) || cluster.facts.has(b));
-    const merged = { facts: new Set([a, b, ...linked.flatMap(cluster => [...cluster.facts])]), strong: strong || linked.some(cluster => cluster.strong) };
-    for (const cluster of linked) clusters.splice(clusters.indexOf(cluster), 1);
-    clusters.push(merged);
+    const [first, second] = [...new Set([home.get(a), home.get(b)])].filter(cluster => cluster !== undefined).sort((x, y) => x.order - y.order);
+    const merged = second ?? first ?? { facts: new Set<T>(), strong: false, order: 0 };
+    if (second) { for (const fact of first.facts) { second.facts.add(fact); home.set(fact, second); } second.strong ||= first.strong; clusters.delete(first); }
+    for (const fact of [b, a]) { merged.facts.delete(fact); merged.facts.add(fact); home.set(fact, merged); }
+    merged.strong ||= strong; merged.order = order++;
+    clusters.delete(merged); clusters.add(merged);
   }
-  return clusters.map(({ facts, strong }) => {
+  return [...clusters].map(({ facts: newestLast, strong }) => {
+    const facts = [...newestLast].reverse();
     const sides = new Map<string, SourceRef[]>();
     for (const fact of facts) {
       const sources = sides.get(value(fact)) ?? [];
@@ -166,12 +198,12 @@ function differing<T extends { sentence: Sentence }>(facts: readonly T[], value:
   const perDocument = new Map<string, Set<string>>();
   for (const fact of facts) perDocument.set(fact.sentence.documentId, (perDocument.get(fact.sentence.documentId) ?? new Set()).add(value(fact)));
   const knownApart = (a: string, b: string) => [...perDocument.values()].some(values => values.has(a) && values.has(b));
-  const pairs: Array<Pair<T>> = [];
+  const pairs: Array<Pair<T>> = [], values = facts.map(value);
   for (let i = 0; i < facts.length; i++) for (let j = i + 1; j < facts.length; j++) {
     const a = facts[i], b = facts[j];
-    if (a.sentence.documentId === b.sentence.documentId || value(a) === value(b)) continue;
+    if (values[i] === values[j] || a.sentence.documentId === b.sentence.documentId) continue;
     const accepted = accept(a, b);
-    if (accepted && !knownApart(value(a), value(b))) pairs.push({ a, b, strong: accepted === "strong" });
+    if (accepted && !knownApart(values[i], values[j])) pairs.push({ a, b, strong: accepted === "strong" });
   }
   return pairs;
 }
@@ -200,7 +232,12 @@ function statementConflicts(facts: readonly CaseFacts[], similarity: Similarity)
     // Page headers and citation lists are mostly capitals and numbers, not statements.
     && (sentence.plain.match(/(?<![\p{L}.])\p{Ll}{2,}/gu)?.length ?? 0) >= 4);
   const postings = new Map<string, Sentence[]>();
-  for (const sentence of usable) if (negationAt(sentence.plain) < 0) for (const word of similarity.words(sentence.plain)) postings.set(word, [...(postings.get(word) ?? []), sentence]);
+  for (const sentence of usable) if (negationAt(sentence.plain) < 0) for (const word of similarity.words(sentence.plain)) {
+    const list = postings.get(word);
+    if (list) list.push(sentence); else postings.set(word, [sentence]);
+  }
+  // Text cut off at a page end can lose the very word that makes it a denial.
+  const complete = once((sentence: Sentence) => /[.।;:!"'”’)]$/.test(sentence.plain.trimEnd()));
   const found: Array<{ says: Sentence[]; denies: Sentence[] }> = [];
   const alike = (a: Sentence, b: Sentence) => similarity.compare(a.plain, b.plain).both >= 0.8;
   for (const denial of usable) {
@@ -212,8 +249,7 @@ function statementConflicts(facts: readonly CaseFacts[], similarity: Similarity)
     const candidates = new Set(rare.flatMap(word => { const list = postings.get(word) ?? []; return list.length > 400 ? [] : list; }));
     let best: { sentence: Sentence; both: number } | undefined;
     for (const sentence of candidates) {
-      // Text cut off at a page end can lose the very word that makes it a denial.
-      if (sentence.documentId === denial.documentId || !/[.।;:!"'”’)]\s*$/.test(sentence.plain)) continue;
+      if (sentence.documentId === denial.documentId || !complete(sentence)) continue;
       const { both, shared } = similarity.compare(sentence.plain, denial.plain);
       if (shared >= 3 && both >= 0.55 && both > (best?.both ?? 0) && similarity.compare(sentence.plain, denied).score >= 0.5) best = { sentence, both };
     }
@@ -272,8 +308,7 @@ function closest(conflict: Conflict, similarity: Similarity): number {
   return best;
 }
 
-export function findConflicts(facts: readonly CaseFacts[]): Conflict[] {
-  const similarity = new Similarity(facts.flatMap(item => item.sentences));
+export function findConflicts(facts: readonly CaseFacts[], similarity = new Similarity(facts.flatMap(item => item.sentences))): Conflict[] {
   const conflicts: Conflict[] = [];
   // A mistyped date normally appears once. Two dates that both recur are two real dates.
   const mentions = new Map<string, Set<string>>();
@@ -333,7 +368,7 @@ export function findConflicts(facts: readonly CaseFacts[]): Conflict[] {
     const references = facts.flatMap(item => item.references).filter(fact => fact.kind === kind).slice(0, 1500);
     conflicts.push(...group(differing(references, fact => fact.value, (a, b) =>
       // Cheques from one book run in sequence, so near neighbours are separate cheques.
-      editDistance(a.value, b.value) === 1 && !(kind === "Cheque number" && Math.abs(Number(a.value) - Number(b.value)) <= 20)), fact => fact.value,
+      oneEditApart(a.value, b.value) && !(kind === "Cheque number" && Math.abs(Number(a.value) - Number(b.value)) <= 20)), fact => fact.value,
       { kind: "reference", label: kind, note: "These numbers differ by one character or a swapped pair, which is often a typing or scanning error." }));
   }
   conflicts.push(...statementConflicts(facts, similarity));
@@ -344,5 +379,6 @@ export function findConflicts(facts: readonly CaseFacts[]): Conflict[] {
 
 export function analyseMatter(documents: readonly FactDocument[]) {
   const facts = documents.map(extractFacts);
-  return { timeline: () => buildTimeline(facts), conflicts: () => findConflicts(facts) };
+  const similarity = new Similarity(facts.flatMap(item => item.sentences));
+  return { timeline: () => buildTimeline(facts, similarity), conflicts: () => findConflicts(facts, similarity) };
 }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { UNREAD_PAGE } from "../services/ocrService.js";
 import { and, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { database } from "./index.js";
@@ -49,16 +50,32 @@ export async function addMatterDocuments(tenantId: string, id: string, documentI
 export async function removeMatterDocument(tenantId: string, id: string, documentId: string) {
   return (await database().delete(matterDocuments).where(and(eq(matterDocuments.tenantId, tenantId), eq(matterDocuments.matterId, id), eq(matterDocuments.documentId, documentId))).returning({ id: matterDocuments.documentId })).length > 0;
 }
-/** Extracted pages of the matter's finished documents, plus how many are not readable yet. */
-export async function matterEvidence(tenantId: string, id: string): Promise<{ documents: FactDocument[]; waiting: number; failed: number; unreadPages: number } | undefined> {
+/** Beyond this a matter is refused with a message instead of exhausting memory: roughly 15,000 to 30,000 pages. */
+export const MAX_MATTER_TEXT = 40_000_000;
+export class MatterTooLarge extends Error {}
+const readable = (tenantId: string, id: string) => and(eq(matterDocuments.tenantId, tenantId), eq(matterDocuments.matterId, id), eq(documents.status, "ready"));
+const extraction = and(eq(documentExtractions.tenantId, documents.tenantId), eq(documentExtractions.documentId, documents.id));
+/**
+ * What the matter's finished documents are, without their text, plus how many are not readable yet.
+ * `key` changes whenever a document is added, removed, renamed or read again.
+ */
+export async function matterEvidence(tenantId: string, id: string): Promise<{ key: string; analysed: number; waiting: number; failed: number; unreadPages: number; load: () => Promise<FactDocument[]> } | undefined> {
   const matter = await getMatter(tenantId, id);
   if (!matter) return undefined;
-  const rows = await database().select({ id: documents.id, title: documents.title, pages: documentExtractions.pageResults, warnings: documentExtractions.warnings })
-    .from(matterDocuments).innerJoin(documents, liveDocument).innerJoin(documentExtractions, and(eq(documentExtractions.tenantId, documents.tenantId), eq(documentExtractions.documentId, documents.id)))
-    .where(and(eq(matterDocuments.tenantId, tenantId), eq(matterDocuments.matterId, id), eq(documents.status, "ready"))).orderBy(matterDocuments.addedAt);
+  const rows = await database().select({ id: documents.id, title: documents.title, readAt: documentExtractions.updatedAt, warnings: documentExtractions.warnings })
+    .from(matterDocuments).innerJoin(documents, liveDocument).innerJoin(documentExtractions, extraction).where(readable(tenantId, id)).orderBy(matterDocuments.addedAt, documents.id);
   const failed = matter.documents.filter(item => item.status === "failed").length;
   const unreadPages = rows.flatMap(row => row.warnings).filter(warning => warning.endsWith(UNREAD_PAGE)).length;
-  return { documents: rows.map(({ id, title, pages }) => ({ id, title, pages })), waiting: matter.documents.length - rows.length - failed, failed, unreadPages };
+  const key = createHash("sha256").update(JSON.stringify([tenantId, id, rows.map(row => [row.id, row.title, row.readAt])])).digest("hex");
+  return { key, analysed: rows.length, waiting: matter.documents.length - rows.length - failed, failed, unreadPages, load: () => matterText(tenantId, id) };
+}
+/** The extracted pages, once their size is known to be safe to load. */
+async function matterText(tenantId: string, id: string): Promise<FactDocument[]> {
+  const [{ size }] = await database().select({ size: sql<string>`coalesce(sum(length(${documentExtractions.pageResults}::text)), 0)` })
+    .from(matterDocuments).innerJoin(documents, liveDocument).innerJoin(documentExtractions, extraction).where(readable(tenantId, id));
+  if (Number(size) > MAX_MATTER_TEXT) throw new MatterTooLarge();
+  return database().select({ id: documents.id, title: documents.title, pages: documentExtractions.pageResults })
+    .from(matterDocuments).innerJoin(documents, liveDocument).innerJoin(documentExtractions, extraction).where(readable(tenantId, id)).orderBy(matterDocuments.addedAt, documents.id);
 }
 export async function conflictReviews(tenantId: string, id: string) {
   const rows = await database().select({ key: matterConflictReviews.conflictKey, state: matterConflictReviews.state }).from(matterConflictReviews).where(and(eq(matterConflictReviews.tenantId, tenantId), eq(matterConflictReviews.matterId, id)));

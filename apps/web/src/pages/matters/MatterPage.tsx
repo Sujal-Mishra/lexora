@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ArrowUpRight, BookOpen, Plus } from "lucide-react";
 import { EditorialState, EditorialStatus, PageHeading } from "../../components/molecules/Editorial";
@@ -24,11 +24,12 @@ function Source({ source }: { source: SourceRef }) {
 /** Loads one analysis view and reloads it when the matter's documents change. */
 function useAnalysis<T>(load: (signal: AbortSignal) => Promise<T>) {
   const [value, setValue] = useState<T>();
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState("");
   const [revision, refresh] = useState(0);
   useEffect(() => {
-    const abort = new AbortController(); setFailed(false);
-    load(abort.signal).then(setValue).catch(() => { if (!abort.signal.aborted) setFailed(true); });
+    const abort = new AbortController(); setFailed("");
+    load(abort.signal).then(result => { if (!abort.signal.aborted) setValue(result); })
+      .catch(error => { if (!abort.signal.aborted) setFailed(error instanceof ApiError && [413, 503].includes(error.status) ? error.message : "Please try again."); });
     return () => abort.abort();
   }, [load, revision]);
   return { value, setValue, failed, retry: () => refresh(n => n + 1) };
@@ -40,8 +41,8 @@ function Unread({ waiting, failed, unreadPages }: { waiting: number; failed: num
     {unreadPages > 0 && <p className="lx-passage-notice" role="status">{plural(unreadPages, "page")} could not be read and {unreadPages === 1 ? "is" : "are"} not included. Check the originals.</p>}
   </>;
 }
-const Loading = ({ failed, retry }: { failed: boolean; retry: () => void }) => failed
-  ? <EditorialState type="error" title="Could not read the matter" action={<button className="lx-button" onClick={retry}>Try again</button>}/>
+const Loading = ({ failed, retry }: { failed: string; retry: () => void }) => failed
+  ? <EditorialState type="error" title="Could not read the matter" description={failed} action={<button className="lx-button" onClick={retry}>Try again</button>}/>
   : <EditorialState type="loading" title="Reading the documents"/>;
 
 function TimelineView({ matterId }: { matterId: string }) {
@@ -112,7 +113,7 @@ function ConflictsView({ matterId }: { matterId: string }) {
   </section>;
 }
 
-function DocumentsView({ matter, onChange }: { matter: Matter; onChange: (matter: Matter) => void }) {
+function DocumentsView({ matter, onChange }: { matter: Matter; onChange: (update: (matter: Matter) => Matter) => void }) {
   const [available, setAvailable] = useState<LegalDocument[]>();
   const [chosen, setChosen] = useState<string[]>([]);
   const [error, setError] = useState("");
@@ -129,20 +130,24 @@ function DocumentsView({ matter, onChange }: { matter: Matter; onChange: (matter
     {!matter.documents.length && !available && <EditorialState type="empty" title="No documents in this matter" description="Add records already in your repository."/>}
     {matter.documents.map(item => <article key={item.id} className="lx-brief-card lx-matter-document">
       <div><h3><Link to={"/documents/" + item.id}>{item.title}</Link></h3><EditorialStatus status={STATUS[item.status]}/></div>
-      <button className="lx-link" disabled={busy} onClick={() => run(async () => { await mattersApi.removeDocument(matter.id, item.id); onChange({ ...matter, documents: matter.documents.filter(other => other.id !== item.id) }); }, "The document was not removed. Try again.")}>Remove from matter</button>
+      <button className="lx-link" disabled={busy} onClick={() => run(async () => { await mattersApi.removeDocument(matter.id, item.id); onChange(current => ({ ...current, documents: current.documents.filter(other => other.id !== item.id) })); }, "The document was not removed. Try again.")}>Remove from matter</button>
     </article>)}
     {!available ? <button className="lx-button" disabled={busy} onClick={() => run(async () => setAvailable(await documentsApi.getDocuments()), "Your repository could not be loaded. Try again.")}><Plus size={16}/> Add documents</button>
       : <div className="lx-panel lx-panel-padded lx-form">
         {others!.length ? <fieldset className="lx-matter-picker"><legend>Choose from your repository</legend>{others!.map(item => <label key={item.id}><input type="checkbox" checked={chosen.includes(item.id)} onChange={event => setChosen(list => event.target.checked ? [...list, item.id] : list.filter(id => id !== item.id))}/> <span>{item.title || item.filename}</span></label>)}</fieldset>
           : <p className="lx-meta">{available.length ? "Every document is already in this matter." : "Your repository is empty."} <Link className="lx-link" to="/upload">Upload {available.length ? "another" : "a document"}</Link></p>}
-        <div className="lx-form-actions"><button className="lx-button lx-button-primary" disabled={busy || !chosen.length} onClick={() => run(async () => { onChange(await mattersApi.addDocuments(matter.id, chosen)); setChosen([]); setAvailable(undefined); }, "The documents were not added. Try again.")}>Add {chosen.length || ""} to matter</button><button className="lx-button" onClick={() => { setChosen([]); setAvailable(undefined); }}>Cancel</button></div>
+        <div className="lx-form-actions"><button className="lx-button lx-button-primary" disabled={busy || !chosen.length} onClick={() => run(async () => { const updated = await mattersApi.addDocuments(matter.id, chosen); onChange(() => updated); setChosen([]); setAvailable(undefined); }, "The documents were not added. Try again.")}>Add {chosen.length || ""} to matter</button><button className="lx-button" onClick={() => { setChosen([]); setAvailable(undefined); }}>Cancel</button></div>
       </div>}
   </section>;
 }
 
 const VIEWS = [["documents", "Documents"], ["timeline", "Timeline"], ["conflicts", "Inconsistencies"]] as const;
+/** Each matter gets its own page instance, so a reply that arrives after moving on has nothing left to change. */
 export function MatterPage() {
   const { id = "" } = useParams();
+  return <OpenMatter key={id} id={id}/>;
+}
+function OpenMatter({ id }: { id: string }) {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -153,15 +158,22 @@ export function MatterPage() {
   const view = VIEWS.find(([key]) => key === params.get("view"))?.[0] ?? "documents";
   useEffect(() => {
     const abort = new AbortController(); setState("loading");
-    mattersApi.get(id, abort.signal).then(value => { setMatter(value); setState("ready"); }).catch(error => { if (!abort.signal.aborted) setState(error instanceof ApiError && error.status === 404 ? "missing" : "error"); });
+    mattersApi.get(id, abort.signal).then(value => { if (!abort.signal.aborted) { setMatter(value); setState("ready"); } }).catch(error => { if (!abort.signal.aborted) setState(error instanceof ApiError && error.status === 404 ? "missing" : "error"); });
     return () => abort.abort();
   }, [id, revision]);
   const pending = matter?.documents.some(item => item.status === "uploaded" || item.status === "processing");
+  // One refresh at a time, dropped if the matter changes first: a slow reply must not undo a newer change.
   useEffect(() => {
     if (!pending) return;
-    const timer = setInterval(() => { mattersApi.get(id).then(setMatter).catch(() => { /* Next tick retries. */ }); }, 5000);
-    return () => clearInterval(timer);
-  }, [id, pending]);
+    const abort = new AbortController();
+    let timer = window.setTimeout(function refreshStatus() {
+      mattersApi.get(id, abort.signal).then(value => { if (!abort.signal.aborted) setMatter(value); })
+        .catch(() => { if (!abort.signal.aborted) timer = window.setTimeout(refreshStatus, 5000); });
+    }, 5000);
+    return () => { abort.abort(); window.clearTimeout(timer); };
+  }, [id, pending, matter]);
+  const open = useRef(true);
+  useEffect(() => { open.current = true; return () => { open.current = false; }; }, []);
   if (state !== "ready" || !matter) return <div className="lx-page lx-page-narrow">{state === "loading" ? <EditorialState type="loading" title="Opening matter"/>
     : <EditorialState type="error" title={state === "missing" ? "Matter not found" : "Could not open the matter"} action={<div className="lx-form-actions"><Link className="lx-button" to="/matters">All matters</Link>{state === "error" && <button className="lx-button" onClick={() => refresh(n => n + 1)}>Try again</button>}</div>}/>}</div>;
   // Remount analysis whenever the readable set changes.
@@ -170,9 +182,9 @@ export function MatterPage() {
     <Link className="lx-link" to="/matters"><ArrowLeft size={14}/> Matters</Link>
     <PageHeading kicker="Matter" title={matter.title} description={[matter.caseNumber, matter.courtName].filter(Boolean).join(" · ") || undefined}/>
     <div className="lx-search-view" role="group" aria-label="Matter view">{VIEWS.map(([key, name]) => <button key={key} type="button" className={view === key ? "is-active" : ""} aria-pressed={view === key} onClick={() => setParams(key === "documents" ? {} : { view: key }, { replace: true })}>{name}</button>)}</div>
-    <div className="lx-section">{view === "timeline" ? <TimelineView key={evidence} matterId={matter.id}/> : view === "conflicts" ? <ConflictsView key={evidence} matterId={matter.id}/> : <DocumentsView matter={matter} onChange={setMatter}/>}</div>
+    <div className="lx-section">{view === "timeline" ? <TimelineView key={evidence} matterId={matter.id}/> : view === "conflicts" ? <ConflictsView key={evidence} matterId={matter.id}/> : <DocumentsView matter={matter} onChange={update => setMatter(current => current && update(current))}/>}</div>
     {view === "documents" && user?.role !== "staff" && <div className="lx-notice">{removing === "no" ? <button className="lx-link" onClick={() => setRemoving("ask")}>Delete matter</button> : <>
       <p role="alert">{removing === "failed" ? "The matter was not deleted. Try again." : "Delete this matter and its conflict decisions? The documents stay in your repository."}</p>
-      <div className="lx-form-actions"><button className="lx-button" onClick={() => mattersApi.remove(matter.id).then(() => navigate("/matters", { replace: true })).catch(() => setRemoving("failed"))}>Delete matter</button><button className="lx-button" onClick={() => setRemoving("no")}>Keep</button></div></>}</div>}
+      <div className="lx-form-actions"><button className="lx-button" onClick={() => mattersApi.remove(matter.id).then(() => { if (open.current) navigate("/matters", { replace: true }); }).catch(() => setRemoving("failed"))}>Delete matter</button><button className="lx-button" onClick={() => setRemoving("no")}>Keep</button></div></>}</div>}
   </div>;
 }

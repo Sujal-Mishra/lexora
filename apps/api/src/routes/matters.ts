@@ -1,9 +1,9 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { requireCounsel, type AuthVariables } from "../middlewares/auth.js";
-import { addMatterDocuments, conflictReviews, createMatter, deleteMatter, getMatter, listMatters, matterEvidence, MAX_MATTER_DOCUMENTS, removeMatterDocument, reviewConflict, updateMatter } from "../db/matters.js";
-import { analyseMatter } from "../services/caseAnalysis.js";
+import { addMatterDocuments, conflictReviews, createMatter, deleteMatter, getMatter, listMatters, matterEvidence, MatterTooLarge, MAX_MATTER_DOCUMENTS, removeMatterDocument, reviewConflict, updateMatter } from "../db/matters.js";
+import { AnalysisUnavailable, runAnalysis } from "../services/analysisRunner.js";
 
 export const matterRoutes = new Hono<{ Variables: AuthVariables }>();
 
@@ -44,17 +44,27 @@ matterRoutes.delete("/:id/documents/:documentId", async c => {
   return c.body(null, 204);
 });
 
+/** Large matters are refused, and a busy or failed run is reported, with a message the page can show. */
+async function analysed<Part extends "timeline" | "conflicts">(c: Context<{ Variables: AuthVariables }>, part: Part) {
+  const evidence = await matterEvidence(c.get("tenantId"), c.req.param("id")!);
+  if (!evidence) return { refused: c.json(missing, 404) };
+  const { key, load, ...counts } = evidence;
+  try { return { counts, value: await runAnalysis(key, load, part) }; }
+  catch (error) {
+    if (error instanceof MatterTooLarge) return { refused: c.json({ error: "This matter holds too much text to check at once. Split it into smaller matters." }, 413) };
+    if (error instanceof AnalysisUnavailable) return { refused: c.json({ error: error.message + ". Try again in a minute." }, 503) };
+    throw error;
+  }
+}
 matterRoutes.get("/:id/timeline", async c => {
-  const evidence = await matterEvidence(c.get("tenantId"), c.req.param("id"));
-  if (!evidence) return c.json(missing, 404);
-  return c.json({ analysed: evidence.documents.length, waiting: evidence.waiting, failed: evidence.failed, unreadPages: evidence.unreadPages, events: analyseMatter(evidence.documents).timeline() });
+  const result = await analysed(c, "timeline");
+  return result.refused ?? c.json({ ...result.counts, events: result.value });
 });
 matterRoutes.get("/:id/conflicts", async c => {
-  const evidence = await matterEvidence(c.get("tenantId"), c.req.param("id"));
-  if (!evidence) return c.json(missing, 404);
+  const result = await analysed(c, "conflicts");
+  if (result.refused) return result.refused;
   const reviews = await conflictReviews(c.get("tenantId"), c.req.param("id"));
-  return c.json({ analysed: evidence.documents.length, waiting: evidence.waiting, failed: evidence.failed, unreadPages: evidence.unreadPages,
-    conflicts: analyseMatter(evidence.documents).conflicts().map(conflict => ({ ...conflict, review: reviews.get(conflict.id) ?? "open" })) });
+  return c.json({ ...result.counts, conflicts: result.value.map(conflict => ({ ...conflict, review: reviews.get(conflict.id) ?? "open" })) });
 });
 matterRoutes.put("/:id/conflicts/:key", requireCounsel, zValidator("json", z.object({ state: z.enum(["confirmed", "dismissed", "open"]) }).strict()), async c => {
   const key = c.req.param("key");

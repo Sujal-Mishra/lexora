@@ -40,6 +40,7 @@ export function PrecedentSearch({ corpus }: { corpus: PrecedentCorpus }) {
   const [state, setState] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [error, setError] = useState("");
   const [hits, setHits] = useState<PrecedentHit[]>([]);
+  const [meaningOnly, setMeaningOnly] = useState(false);
   const request = useRef<AbortController>();
   useEffect(() => () => request.current?.abort(), []);
   const clear = () => { request.current?.abort(); setState("idle"); setHits([]); };
@@ -51,7 +52,7 @@ export function PrecedentSearch({ corpus }: { corpus: PrecedentCorpus }) {
     setState("loading");
     try {
       const value = await precedentsApi.search(query.trim(), mode, year ? Number(year) : undefined, abort.signal);
-      if (!abort.signal.aborted) { setHits(value.results); setState("ready"); }
+      if (!abort.signal.aborted) { setHits(value.results); setMeaningOnly(value.meaningOnly); setState("ready"); }
     } catch (failure) {
       if (abort.signal.aborted) return;
       setError(failure instanceof ApiError && failure.status === 503 && mode === "hybrid"
@@ -84,6 +85,7 @@ export function PrecedentSearch({ corpus }: { corpus: PrecedentCorpus }) {
       <div className="lx-passage-results-head" role="status"><h2>{groups.length} {groups.length === 1 ? "judgment" : "judgments"}</h2></div>
       {!groups.length ? <EditorialState type="empty" title="No matching judgments" description="Try different wording or any year."/> :
         <p className="lx-passage-verify"><BookOpen size={15} aria-hidden="true"/> Closest passages, not a view on whether they are binding. Check later history and the official copy before citing.</p>}
+      {groups.length > 0 && meaningOnly && <p className="lx-passage-notice">None of your words appear in these judgments. These are the closest in meaning and may be unrelated.</p>}
       {groups.map(group => <JudgmentCard key={group[0].caseKey} hits={group}/>)}
       {groups.length > 0 && <p className="lx-notice">{groups[0][0].source.attribution}</p>}
     </section>}

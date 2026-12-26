@@ -31,8 +31,9 @@ function pdf(pages, { protectedPdf = false } = {}) {
       contents = append(stream("q\n600 0 0 210 0 0 cm\n/Im1 Do\nQ\n"));
     } else {
       const escape = (line) => line.replace(/[\\()]/g, "\\$&");
+      // "small" fits a whole page of text on the sheet: text outside it is not extracted.
       const commands = (entry.lines || []).map((line, i) =>
-        "BT /F1 16 Tf 32 " + (180 - 24 * i) + " Td (" + escape(line) + ") Tj ET").join("\n");
+        (entry.small ? "BT /F1 2 Tf 5 " + (205 - 2 * i) : "BT /F1 16 Tf 32 " + (180 - 24 * i)) + " Td (" + escape(line) + ") Tj ET").join("\n");
       contents = append(stream(commands));
     }
     resources += " >>";
@@ -312,4 +313,13 @@ test("reads the page image when the text layer is scrambled", async () => {
 test("long digital documents are read, and only pages needing recognition count towards the scan limit", async () => {
   const result = await processDocumentOcr(pdf(Array.from({ length: OCR_LIMITS.ocrPages + 40 }, () => ({ lines: textLines }))), "long.pdf");
   assert.equal(result.pages, OCR_LIMITS.ocrPages + 40); assert.ok(result.pageResults.every(page => page.source === "text-layer"));
+});
+
+test("an oversized document is refused as soon as the text limit is passed", async () => {
+  const lines = Array.from({ length: 100 }, (_, i) => ("Synthetic evidence line " + i + " for the limit on the text of one document. ").repeat(6).trim());
+  const file = pdf(Array.from({ length: 120 }, () => ({ lines, small: true })));
+  const limitPage = Math.ceil(OCR_LIMITS.totalText / lines.join(" ").length);
+  let last = 0;
+  await assert.rejects(processDocumentOcr(file, "large.pdf", (_percent, message) => { last = Math.max(last, Number(/page (\d+) of/.exec(message ?? "")?.[1] ?? 0)); }), error => error.code === "OCR_TOO_LARGE");
+  assert.ok(last > 0 && last <= limitPage + OCR_LIMITS.parallelPages + 2, `stopped at page ${last}, limit reached on page ${limitPage}`);
 });

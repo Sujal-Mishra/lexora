@@ -68,6 +68,13 @@ test("matters, timeline, conflicts and precedents over the authenticated API", {
     assert.equal(timeline.unreadPages, 0);
     await q("update document_extractions set warnings=$2::jsonb where document_id=$1", [two, JSON.stringify(["Page 7 took too long to recognise and was not read.", "Page 8 contained no readable text."])]);
     for (const view of ["/timeline", "/conflicts"]) assert.equal((await call(alpha, "GET", path + view)).body.unreadPages, 1);
+    // More text than can be checked safely is refused with an explanation, and removing it restores the matter.
+    const huge = await document(alpha, "Synthetic.");
+    await q("update document_extractions set page_results=jsonb_build_array(jsonb_build_object('page',1,'text',repeat('word ',8100000),'source','text-layer','confidence',null)) where document_id=$1", [huge]);
+    await call(alpha, "POST", path + "/documents", { documentIds: [huge] });
+    const refused = await call(alpha, "GET", path + "/conflicts");
+    assert.equal(refused.status, 413); assert.match(refused.body.error, /too much text/);
+    assert.equal((await call(alpha, "DELETE", path + "/documents/" + huge)).status, 204);
     const conflict = (await call(alpha, "GET", path + "/conflicts")).body.conflicts[0];
     assert.equal(conflict.review, "open"); assert.equal(conflict.sides.length, 2);
     assert.equal((await call(staff, "PUT", path + "/conflicts/" + conflict.id, { state: "dismissed" })).status, 403);
@@ -115,6 +122,9 @@ test("matters, timeline, conflicts and precedents over the authenticated API", {
     assert.deepEqual([hit.neutralCitation, hit.spans[0].page], ["2024 INSC 1", 4]);
     assert.equal((await call(alpha, "POST", "/precedents/search", { query: "cheque", year: 2020 })).body.results.length, 0);
     assert.equal((await call(alpha, "POST", "/precedents/search", { query: "" })).status, 400);
-    for (const query of ["???", "zzqxv"]) assert.deepEqual((await call(alpha, "POST", "/precedents/search", { query })).body.results, []);
+    assert.deepEqual((await call(alpha, "POST", "/precedents/search", { query: "???" })).body.results, []);
+    // An unknown word may be a paraphrase: the nearest passages are offered, but labelled.
+    const unknown = (await call(alpha, "POST", "/precedents/search", { query: "zzqxv" })).body;
+    assert.ok(unknown.results.length); assert.equal(unknown.meaningOnly, true);
   } finally { await store?.close(); await pool.end(); await closeDatabase(); await server.stop(); await db.close(); }
 });
