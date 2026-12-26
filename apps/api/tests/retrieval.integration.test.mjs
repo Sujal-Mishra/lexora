@@ -181,6 +181,17 @@ test("migrated PostgreSQL pgvector SQL, index generations and authenticated pass
       assert.ok((await searchPassages(alpha.tenantId,{query:"lighthouse"})).results.every(r=>r.documentId===long));
       assert.ok((await searchPassages(alpha.tenantId,{query:"lighthouse"})).results.length>0);
       assert.equal(await nextRetrievalIndexDue(),null);
+      // A last attempt that dies is closed by the next wake alone, and can be started again by hand.
+      const stuck=await document(alpha,"Synthetic abandoned indexing fixture.","Stuck");
+      const abandon=(lease)=>q("update retrieval_indexes set status='running',attempts=3,lease_token=gen_random_uuid(),lease_until=now()+$2::interval where document_id=$1",[stuck,lease]);
+      const stuckState=async()=>(await q("select status from retrieval_indexes where document_id=$1",[stuck])).rows[0].status;
+      await abandon("1 minute");
+      assert.ok(await nextRetrievalIndexDue()>new Date());assert.equal(await stuckState(),"running");
+      await abandon("-1 minute");
+      assert.equal(await nextRetrievalIndexDue(),null);assert.equal(await stuckState(),"failed");
+      await abandon("-1 minute");
+      assert.equal(await requestReindex(alpha.tenantId,stuck),true);assert.equal(await stuckState(),"queued");
+      assert.equal(await runOneRetrievalIndex(embedder),"indexed");
       // A corrupted child cannot masquerade as a validated source citation.
       const unrelatedHit=(await searchPassages(alpha.tenantId,{query:"Article 21"})).results.find(r=>r.documentId===unrelated);
       assert.ok(unrelatedHit);

@@ -37,3 +37,9 @@ Files over 25 MB (31 of 318 tribunal files) cannot be uploaded. Handwriting and 
 Long-running workers read up to 300 scanned pages, four at a time, for up to 20 minutes. Hosted functions keep 60 pages and two minutes.
 
 Run locally with `npm run dev` and `npm run worker:local`. Test with `npm run test:matters`.
+
+## Running the analysis
+
+Analysis runs in a worker thread (`analysisRunner.ts`), so a large matter does not hold up other requests. One run produces both views; results stay in memory, up to 20 matters per server, under a key that changes when a document is added, removed, renamed or read again. Nothing is written to the database. At most two matters run at once and 20 wait; each run has 120 seconds and 1 GB.
+
+A matter holding more than 40 million characters of extracted text is refused with a message (413) before it is loaded. On an Apple M4, a synthetic matter of that size took about 17 seconds. Hosted speed has not been measured.

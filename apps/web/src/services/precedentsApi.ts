@@ -12,7 +12,7 @@ export interface PrecedentHit {
 export const precedentsApi = {
   corpus(signal?: AbortSignal) { return apiJson<PrecedentCorpus>("/precedents/config", { signal }); },
   search(query: string, mode: PrecedentMode, year: number | undefined, signal: AbortSignal) {
-    return apiJson<{ notice: string; results: PrecedentHit[] }>("/precedents/search",
+    return apiJson<{ notice: string; meaningOnly: boolean; results: PrecedentHit[] }>("/precedents/search",
       { ...jsonRequest("POST", { query, mode, ...(year ? { year } : {}) }), signal });
   },
 };

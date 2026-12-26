@@ -132,6 +132,9 @@ const DAY = "(\\d{1,2})\\s*(?:st|nd|rd|th|[™°^\"'?”’]{1,2})?";
 const DATE_PATTERNS: ReadonlyArray<[RegExp, (m: RegExpMatchArray) => [number, number, number]]> = [
   [new RegExp(`${EDGE}(\\d{4})-(\\d{2})-(\\d{2})${TAIL}`, "giu"), m => [+m[1], +m[2], +m[3]]],
   [new RegExp(`${EDGE}(\\d{1,2})\\s?([./-])\\s?(\\d{1,2})\\s?\\2\\s?(\\d{4}|20 [0-3]\\d|\\d{2})${TAIL}`, "giu"), m => [+m[4].replace(" ", ""), +m[3], +m[1]]], // "18.01.20 21": a year split by the scan
+  // "JUDGMENT09/11/1978", "dated03/02/2021in": spaces lost in the file. Only whole words and full years, so codes such as "A6.02.2026" stay out.
+  [/(?<=\p{L}{3})(\d{1,2})([./-])(\d{1,2})\2((?:19|20)\d{2})(?![\d/-]|\.\d)/gu, m => [+m[4], +m[3], +m[1]]],
+  [/(?<![\p{L}\p{N}./-])(\d{1,2})([./-])(\d{1,2})\2((?:19|20)\d{2})(?=\p{L}{2})/gu, m => [+m[4], +m[3], +m[1]]],
   [new RegExp(`${EDGE}${DAY}(?:\\s+day)?(?:\\s+of)?(?:[\\s-]+|(?<=\\d(?:st|nd|rd|th)))${MONTH}[\\s,-]+(\\d{4})${TAIL}`, "giu"), m => [+m[3], monthNumber(m[2]), +m[1]]],
   [new RegExp(`${EDGE}${MONTH}\\s+${DAY}\\s*,?\\s+(\\d{4})${TAIL}`, "giu"), m => [+m[3], monthNumber(m[1]), +m[2]]],
   [new RegExp(`${EDGE}${MONTH}[\\s,]+(\\d{4})${TAIL}`, "giu"), m => [+m[2], monthNumber(m[1]), 0]],

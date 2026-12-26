@@ -24,7 +24,7 @@
     "test:e5": "npm run build && node --test tests/legal-chunker.synthetic.test.mjs tests/e5.synthetic.test.mjs tests/retrieval-preflight.test.mjs",
     "retrieval:preflight": "node dist/retrievalPreflight.js",
     "retrieval:index-one": "node dist/retrievalWorker.js",
-    "test:matters": "npm run build && node --test tests/case-analysis.synthetic.test.mjs tests/matters.integration.test.mjs",
+    "test:matters": "npm run build && node --test tests/case-analysis.synthetic.test.mjs tests/analysis-runner.synthetic.test.mjs tests/matters.integration.test.mjs",
     "test:public-precedent": "npm run build && node --test tests/public-precedent.integration.test.mjs"
   },
   "dependencies": {

@@ -30,6 +30,11 @@ test("separate public schema, country/gate filters, revisions and takedown",{tim
     const hit=await db.search({country:"IN",query:"धारा १३८",mode:"hybrid",statute:"Synthetic Act",section:"138"},fixture);
     assert.ok(hit.results.length);assert.ok(hit.results.every(r=>r.country==="IN"&&r.collection==="synthetic"));
     const inHit=hit.results.find(r=>r.caseKey===first.caseKey);assert.ok(inHit);assert.equal(inHit.spans[0].page,3);assert.equal(inHit.source.sha256,inCase.sourceSha256);
+    // A question sharing no word with the judgments still gets the nearest in meaning, marked as such.
+    const paraphrase=await db.search({country:"IN",query:"dishonoured banker instrument",mode:"hybrid"},fixture);
+    assert.ok(paraphrase.results.length);assert.equal(paraphrase.mode,"hybrid");assert.equal(paraphrase.meaningOnly,true);
+    assert.equal((await db.search({country:"IN",query:"cheque",mode:"hybrid"},fixture)).meaningOnly,false);
+    assert.equal((await db.search({country:"IN",query:"dishonoured banker instrument",mode:"lexical"},fixture)).results.length,0);
     const exact=await db.lookup("IN","2024INSC1");assert.equal(exact.records.length,1);assert.equal(exact.kind,"exact-case-identifier");
     assert.equal((await db.lookup("US","2024INSC1")).records.length,0);
     assert.equal((await db.lookup("IN","SYNTHETIC")).records.length,1);

@@ -338,7 +338,13 @@ async function runExtraction(buffer: Buffer, format: Format, report: Progress, p
           OPS.paintImageXObjectRepeat, OPS.paintInlineImageXObjectGroup, OPS.paintImageMaskXObject]);
         // Pages are recognised side by side but always stored in page order.
         const slots: OcrPageResult[] = [], reading = new Set<Promise<void>>(), window = long ? OCR_LIMITS.parallelPages : 1;
-        let broken: { error: unknown } | undefined;
+        let broken: { error: unknown } | undefined, characters = 0;
+        // Counted as each page finishes: an oversized document stops here instead of being read to the end first.
+        const store = (result: OcrPageResult) => {
+          characters += result.text.length;
+          if (characters > OCR_LIMITS.totalText) fail("OCR_TOO_LARGE", "Extracted document text exceeds the configured character limit.");
+          slots[result.page - 1] = result; finished++;
+        };
         for (activePage = 1; activePage <= pageCount; activePage++) {
           if (broken) throw broken.error;
           report(15 + Math.floor(65 * finished / pageCount), "Extracting page " + activePage + " of " + pageCount + ".");
@@ -351,8 +357,7 @@ async function runExtraction(buffer: Buffer, format: Format, report: Progress, p
             const fault = textFault(text);
             const shouldOcr = Boolean(fault) || !useful(text) || (!enoughNative && (await page.getOperatorList()).fnArray.some((op) => imageOps.has(op)));
             if (!shouldOcr) {
-              slots[activePage - 1] = { page: activePage, source: "text-layer", text, confidence: null };
-              finished++;
+              store({ page: activePage, source: "text-layer", text, confidence: null });
               continue;
             }
             if (++recognised > scanLimit) fail("OCR_TOO_MANY_PAGES", "The PDF has more than " + scanLimit + " scanned or unreadable pages. Split it and upload the parts.");
@@ -401,7 +406,7 @@ async function runExtraction(buffer: Buffer, format: Format, report: Progress, p
               if (fault) warnings.push("Page " + number + " had an unreadable text layer and was read from its image.");
               return extracted;
             };
-            const work: Promise<void> = read().then(result => { slots[number - 1] = result; finished++; }, (error: unknown) => { broken ??= { error }; })
+            const work: Promise<void> = read().then(store).catch((error: unknown) => { broken ??= { error }; })
               .finally(() => { release(); reading.delete(work); });
             reading.add(work);
             if (reading.size >= window) await Promise.race(reading);

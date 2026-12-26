@@ -21,10 +21,16 @@ const scope=(j:Pick<IndexRow,"tenantId"|"documentId"|"generation">)=>and(eq(retr
 const live=(j:IndexRow)=>and(scope(j),eq(retrievalIndexes.status,"running"),eq(retrievalIndexes.leaseToken,j.leaseToken!),sql`${retrievalIndexes.leaseUntil}>clock_timestamp()`);
 const DUE=sql`(${retrievalIndexes.status} in ('queued','retry') and ${retrievalIndexes.nextAttemptAt}<=clock_timestamp() or ${retrievalIndexes.status}='running' and ${retrievalIndexes.leaseUntil}<=clock_timestamp())`;
 const CLAIMABLE=sql`${retrievalIndexes.attempts}<3 and exists(select 1 from documents d where d.id=${retrievalIndexes.documentId} and d.tenant_id=${retrievalIndexes.tenantId} and d.status='ready' and d.deleted_at is null)`;
-/** When the next document can be indexed, or null if none is waiting. Needs no model, so a waker can call it cheaply. */
+/** A run that died on its last attempt can never be claimed again: mark it failed so it is not left "running" for good. */
+const ABANDONED=sql`update retrieval_indexes set status='failed',lease_token=null,lease_until=null,updated_at=clock_timestamp() where document_id in (select document_id from retrieval_indexes where status='running' and attempts>=3 and lease_until<=clock_timestamp() order by lease_until,document_id limit 100 for update skip locked)`;
+/**
+ * When the next document needs attention, or null if none does. Needs no model, so a waker can call it cheaply.
+ * A last attempt still under lease counts too, so a later wake comes back to close it if it dies.
+ */
 export async function nextRetrievalIndexDue():Promise<Date|null>{
+  await database().execute(ABANDONED);
   const [row]=await database().select({due:sql<Date|string|null>`min(case when ${retrievalIndexes.status}='running' then ${retrievalIndexes.leaseUntil} else ${retrievalIndexes.nextAttemptAt} end)`})
-    .from(retrievalIndexes).where(sql`${retrievalIndexes.status} in ('queued','retry','running') and ${CLAIMABLE}`);
+    .from(retrievalIndexes).where(sql`${retrievalIndexes.status} in ('queued','retry','running') and ${CLAIMABLE} or ${retrievalIndexes.status}='running' and ${retrievalIndexes.leaseUntil}>clock_timestamp()`);
   if(!row?.due)return null;
   const due=new Date(row.due);if(!Number.isFinite(due.getTime()))throw new Error("INDEX_QUEUE_UNAVAILABLE");
   return due;
@@ -32,7 +38,7 @@ export async function nextRetrievalIndexDue():Promise<Date|null>{
 // No model execution while holding database transaction/locks. Claim one bounded job, then fence all writes.
 export async function claimRetrievalIndex():Promise<IndexRow|null>{
   return database().transaction(async tx=>{
-    await tx.execute(sql`update retrieval_indexes set status='failed',lease_token=null,lease_until=null,updated_at=clock_timestamp() where document_id in (select document_id from retrieval_indexes where status='running' and attempts>=3 and lease_until<=clock_timestamp() order by lease_until,document_id limit 100 for update skip locked)`);
+    await tx.execute(ABANDONED);
     const [job]=await tx.select().from(retrievalIndexes)
       .where(sql`${DUE} and ${CLAIMABLE}`)
       .orderBy(retrievalIndexes.nextAttemptAt,retrievalIndexes.documentId).limit(1).for("update",{skipLocked:true});
@@ -120,8 +126,9 @@ export async function requestReindex(tenantId:string,documentId:string):Promise<
     if(!doc)return false;
     const [source]=await tx.select({id:documentExtractions.documentId}).from(documentExtractions).where(and(eq(documentExtractions.documentId,documentId),eq(documentExtractions.tenantId,tenantId)));
     if(!source)return false;
-    const [existing]=await tx.select({status:retrievalIndexes.status}).from(retrievalIndexes).where(and(eq(retrievalIndexes.documentId,documentId),eq(retrievalIndexes.tenantId,tenantId))).for("update");
-    if(existing&&["queued","running","retry"].includes(existing.status))return true;
+    const [existing]=await tx.select({status:retrievalIndexes.status,held:sql<boolean>`coalesce(${retrievalIndexes.leaseUntil}>clock_timestamp(),false)`}).from(retrievalIndexes).where(and(eq(retrievalIndexes.documentId,documentId),eq(retrievalIndexes.tenantId,tenantId))).for("update");
+    // A run whose lease has expired is dead, so asking again starts afresh.
+    if(existing&&(["queued","retry"].includes(existing.status)||existing.status==="running"&&existing.held))return true;
     await tx.delete(retrievalIndexes).where(and(eq(retrievalIndexes.documentId,documentId),eq(retrievalIndexes.tenantId,tenantId)));
     await tx.insert(retrievalIndexes).values({tenantId,documentId});
     return true;
