@@ -38,6 +38,19 @@ test("slow, oversized, failed and excess runs end with an error, and are tried a
   await assert.rejects(second, /database lost/);
   assert.equal((await analyse("two", async () => pair, "conflicts")).length, 1);
 });
+test("a leftover run that failed is replaced for the next reader", async () => {
+  const analyse = createAnalysisRunner();
+  let loads = 0; const load = async () => { if (!loads++) throw new AnalysisUnavailable("paused"); return pair; };
+  const [first, second] = await Promise.allSettled([analyse("k", load, "conflicts"), analyse("k", load, "conflicts")]);
+  assert.equal(first.status, "rejected"); assert.equal(second.value?.length, 1); assert.equal(loads, 2);
+});
+test("dates that lost their spaces are read, codes are not", () => {
+  const dates = text => analyseMatter([record("a", text)]).timeline().map(event => event.date);
+  assert.deepEqual(dates("DATE OF JUDGMENT09/11/1978 BENCH"), ["1978-11-09"]);
+  assert.deepEqual(dates("as per orderdated03/02/2021inCrl.M.C. the matter was heard"), ["2021-02-03"]);
+  assert.deepEqual(dates("Petition No.346 of 2006 12.1.2016Assailing the order"), ["2016-01-12"]);
+  for (const text of ["on A6.02.2026 and the", "code AB12/03/2021X was given", "ref ABC1.2.3.2020.4 stands", "file ORD12/03/2021/55 was opened"]) assert.deepEqual(dates(text), [], text);
+});
 test("oneEditApart gives the same answer as the full edit distance", () => {
   let seed = 7; const next = n => (seed = seed * 48271 % 2147483647) % n;
   const word = () => Array.from({ length: next(7) }, () => "0123"[next(4)]).join("");

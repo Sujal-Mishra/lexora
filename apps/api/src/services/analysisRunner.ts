@@ -59,8 +59,9 @@ export function createAnalysisRunner({ running = 2, waiting = 20, kept = 20, tim
     })().catch(fail);
     return run;
   }
-  return function analyse<Part extends keyof Results>(key: string, load: () => Promise<FactDocument[]>, part: Part): Promise<Results[Part]> {
+  function current(key: string, load: () => Promise<FactDocument[]>): { run: Run; earlier: boolean } {
     let run = runs.get(key);
+    const earlier = !!run;
     if (run) runs.delete(key); // Most recently used last.
     else {
       const started = run = start(load);
@@ -68,7 +69,17 @@ export function createAnalysisRunner({ running = 2, waiting = 20, kept = 20, tim
     }
     runs.set(key, run);
     for (const oldest of runs.keys()) { if (runs.size <= kept) break; runs.delete(oldest); }
-    return run[part];
+    return { run, earlier };
+  }
+  return async function analyse<Part extends keyof Results>(key: string, load: () => Promise<FactDocument[]>, part: Part): Promise<Results[Part]> {
+    const { run, earlier } = current(key, load);
+    try { return await (run[part] as Promise<Results[Part]>); }
+    catch (error) {
+      // A hosted server is paused between requests, so a run left over from an earlier one can expire while nobody was waiting.
+      if (!earlier || !(error instanceof AnalysisUnavailable)) throw error;
+      if (runs.get(key) === run) runs.delete(key);
+      return current(key, load).run[part] as Promise<Results[Part]>;
+    }
   };
 }
 export const runAnalysis = createAnalysisRunner();
