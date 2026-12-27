@@ -28,6 +28,7 @@ export const sourceInput=z.object({
 });
 export type PublicSource=z.infer<typeof sourceInput>;
 export const searchInput=z.object({
+  citation:key.optional(),
   country:z.enum(["IN","GB","US"]),jurisdiction:key.optional(),court:key.optional(),bench:key.optional(),year:z.number().int().min(1900).max(2100).optional(),
   language:z.enum(["en","hi"]).optional(),courtLevel:z.enum(["supreme","high","appellate","trial","other"]).optional(),topic:key.optional(),statute:key.optional(),section:key.optional(),
   query:z.string().trim().min(1).max(1000),mode:z.enum(["lexical","semantic","hybrid"]).default("semantic"),limit:z.number().int().min(1).max(25).default(10),

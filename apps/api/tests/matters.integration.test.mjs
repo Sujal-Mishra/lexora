@@ -120,6 +120,12 @@ test("matters, timeline, conflicts and precedents over the authenticated API", {
     assert.deepEqual([config.enabled, config.judgments, config.fromYear], [true, 1, 2024]);
     const hit = (await call(alpha, "POST", "/precedents/search", { query: "cheque bounce" })).body.results[0];
     assert.deepEqual([hit.neutralCitation, hit.spans[0].page], ["2024 INSC 1", 4]);
+    const filters = { query: "cheque", year: 2024, court: "Synthetic", citation: "2024insc1" };
+    for (const [overrides, expected] of [[{},1],[{court:"Other"},0],[{citation:"2024 INSC 2"},0]]) {
+      const response = await call(alpha,"POST","/precedents/search",{...filters,...overrides});
+      assert.equal(response.status,200);
+      assert.equal(response.body.results.length,expected);
+    }
     assert.equal((await call(alpha, "POST", "/precedents/search", { query: "cheque", year: 2020 })).body.results.length, 0);
     assert.equal((await call(alpha, "POST", "/precedents/search", { query: "" })).status, 400);
     assert.deepEqual((await call(alpha, "POST", "/precedents/search", { query: "???" })).body.results, []);

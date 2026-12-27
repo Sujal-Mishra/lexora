@@ -36,6 +36,7 @@ function JudgmentCard({ hits }: { hits: PrecedentHit[] }) {
 export function PrecedentSearch({ corpus }: { corpus: PrecedentCorpus }) {
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<PrecedentMode>("hybrid");
+  const [citation, setCitation] = useState("");
   const [year, setYear] = useState("");
   const [state, setState] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [error, setError] = useState("");
@@ -46,16 +47,19 @@ export function PrecedentSearch({ corpus }: { corpus: PrecedentCorpus }) {
   const clear = () => { request.current?.abort(); setState("idle"); setHits([]); };
   async function search(event?: FormEvent) {
     event?.preventDefault();
-    if (!query.trim()) return;
+    if (!query.trim() && !citation.trim()) return;
     request.current?.abort();
     const abort = new AbortController(); request.current = abort;
     setState("loading");
     try {
-      const value = await precedentsApi.search(query.trim(), mode, year ? Number(year) : undefined, abort.signal);
+      const value = await precedentsApi.search(query.trim() || citation.trim(), query.trim() ? mode : "lexical", {
+        year: year ? Number(year) : undefined,
+        citation: citation.trim() || undefined,
+      }, abort.signal);
       if (!abort.signal.aborted) { setHits(value.results); setMeaningOnly(value.meaningOnly); setState("ready"); }
     } catch (failure) {
       if (abort.signal.aborted) return;
-      setError(failure instanceof ApiError && failure.status === 503 && mode === "hybrid"
+      setError(failure instanceof ApiError && failure.status === 503 && mode !== "lexical" && Boolean(query.trim())
         ? "Meaning-based search is unavailable. Try Exact words." : failure instanceof ApiError && failure.status === 400
         ? "Try a shorter question." : "Please try again.");
       setState("error");
@@ -69,12 +73,16 @@ export function PrecedentSearch({ corpus }: { corpus: PrecedentCorpus }) {
       <h2>Find what the Court has said.</h2>
       <form onSubmit={search} className="lx-private-search-form">
         <label className="lx-search-input"><SearchIcon size={21} aria-hidden="true"/><input aria-label="Search Supreme Court judgments" placeholder="Describe the legal issue, or enter a section or citation…" value={query} maxLength={1000} onChange={event => { clear(); setQuery(event.target.value); }}/></label>
-        <button className="lx-button lx-button-primary" type="submit" disabled={!query.trim() || state === "loading"}>Search judgments</button>
+        <button className="lx-button lx-button-primary" type="submit" disabled={(!query.trim() && !citation.trim()) || state === "loading"}>Search judgments</button>
         <fieldset className="lx-search-method"><legend className="sr-only">Search method</legend>
-          {([["hybrid", "Best match"], ["lexical", "Exact words"]] as const).map(([value, label]) =>
+          {([["hybrid", "Best match"], ["semantic", "Meaning"], ["lexical", "Exact words"]] as const).map(([value, label]) =>
             <button key={value} type="button" aria-pressed={mode === value} className={"lx-chip" + (mode === value ? " is-active" : "")} onClick={() => { clear(); setMode(value); }}>{label}</button>)}
         </fieldset>
         <label className="lx-search-scope"><span>Decided in</span><select aria-label="Limit to a year" value={year} onChange={event => { clear(); setYear(event.target.value); }}><option value="">Any year</option>{years.map(value => <option key={value}>{value}</option>)}</select></label>
+        <label className="lx-search-scope lx-citation-filter">
+          <span>Neutral citation</span>
+          <input placeholder="e.g. 2024 INSC 470" value={citation} maxLength={300} onChange={event => { clear(); setCitation(event.target.value); }}/>
+        </label>
       </form>
       <p>This is a sample of {corpus.judgments} judgments from {corpus.fromYear}–{corpus.toYear}, not the full record. A missing case does not mean no precedent exists.</p>
     </section>
@@ -83,7 +91,7 @@ export function PrecedentSearch({ corpus }: { corpus: PrecedentCorpus }) {
     {state === "error" && <EditorialState type="error" title="Search could not be completed" description={error} action={<button className="lx-button" type="button" onClick={() => search()}>Try again</button>}/>}
     {state === "ready" && <section aria-label="Matching judgments" className="lx-passage-results">
       <div className="lx-passage-results-head" role="status"><h2>{groups.length} {groups.length === 1 ? "judgment" : "judgments"}</h2></div>
-      {!groups.length ? <EditorialState type="empty" title="No matching judgments" description="Try different wording or any year."/> :
+      {!groups.length ? <EditorialState type="empty" title="No matching judgments" description="Check the citation, clear the year or try different wording."/> :
         <p className="lx-passage-verify"><BookOpen size={15} aria-hidden="true"/> Closest passages, not a view on whether they are binding. Check later history and the official copy before citing.</p>}
       {groups.length > 0 && meaningOnly && <p className="lx-passage-notice">None of your words appear in these judgments. These are the closest in meaning and may be unrelated.</p>}
       {groups.map(group => <JudgmentCard key={group[0].caseKey} hits={group}/>)}
