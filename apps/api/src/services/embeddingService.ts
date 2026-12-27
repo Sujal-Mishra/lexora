@@ -196,13 +196,15 @@ export async function createE5Embedder(options: E5EmbeddingOptions): Promise<E5E
 
   let accepting = true;
   let tail: Promise<unknown> = Promise.resolve();
-  let queued = 0;
-  function schedule<T>(fn: () => Promise<T>): Promise<T> {
+  // Single searches retain at most one token-limited input each. Keep bulk
+  // requests separately bounded and run both through the same serial session.
+  const queued = { query: 0, bulk: 0 };
+  function schedule<T>(kind: "query" | "bulk", fn: () => Promise<T>): Promise<T> {
     if (!accepting) return Promise.reject(new Error("E5 runtime is closed."));
-    if (queued >= 4) return Promise.reject(new Error("E5 runtime is busy."));
-    queued++;
+    if (queued[kind] >= (kind === "query" ? 64 : 4)) return Promise.reject(new Error("E5 runtime is busy."));
+    queued[kind]++;
     const work = tail.then(fn);
-    tail = work.then(() => undefined, () => undefined).finally(() => { queued--; });
+    tail = work.then(() => undefined, () => undefined).finally(() => { queued[kind]--; });
     return work;
   }
 
@@ -215,7 +217,7 @@ export async function createE5Embedder(options: E5EmbeddingOptions): Promise<E5E
       if (value.ids.length > E5_MAX_TOKENS) throw new E5TokenLimitError(value.ids.length);
       return value;
     });
-    return schedule(async () => {
+    return schedule(role === "query" && encoded.length === 1 ? "query" : "bulk", async () => {
       const vectors: number[][] = [];
       for (let start = 0; start < encoded.length; start += batchSize) {
         const batch = encoded.slice(start, start + batchSize);
