@@ -64,7 +64,7 @@ async function wakeIndexerIfNeeded(messageId:string){
 // SDK receives the trusted delivery and leases/acknowledges its message.
 export const consumeVercelQueue=handleCallback(
   async(message,metadata)=>{
-    if(await consumeWake(message,metadata,runUnderLock,nextDue)==="processed")await wakeIndexerIfNeeded(metadata.messageId);
+    await consumeWake(message,metadata,runUnderLock,nextDue,undefined,process.env,wakeIndexerIfNeeded);
   },
   {visibilityTimeoutSeconds:300,retry:(_error,metadata)=>metadata.deliveryCount>=5?{acknowledge:true}:{afterSeconds:Math.min(300,15*2**metadata.deliveryCount)}},
 );

@@ -57,12 +57,21 @@ export function deliveryReceipt(message:unknown,metadata:DeliveryMetadata,now=Da
   if(!Number.isFinite(timestamp)||timestamp>now+5*60_000||now-timestamp>24*60*60*1000+5*60_000)return null;
   return "vercel-schedule:"+digest(data.executionId);
 }
-export async function consumeWake(message:unknown,metadata:DeliveryMetadata,run:JobRunner,nextDue:NextDue,publish:Publish=realPublish,env:NodeJS.ProcessEnv=process.env):Promise<"disabled"|"invalid"|"processed">{
+export async function consumeWake(message:unknown,metadata:DeliveryMetadata,run:JobRunner,nextDue:NextDue,publish:Publish=realPublish,env:NodeJS.ProcessEnv=process.env,
+  checkIndex?: (messageId:string)=>Promise<void>):Promise<"disabled"|"invalid"|"processed">{
   if(!queueEnabled(env))return "disabled";
   const receipt=deliveryReceipt(message,metadata);if(!receipt)return "invalid";
   // A receipt and one claim are atomic, and terminal writes remain fenced by DB
   // lease. Duplicate deliveries cannot claim a second document with this receipt.
-  await run(receipt);
+  // A remote OCR outage must not strand earlier, already extracted documents.
+  // Only validated wakes reach this point. Preserve any OCR failure for redelivery.
+  try { await run(receipt); }
+  finally {
+    if(checkIndex && indexQueueEnabled(env)){
+      try { await checkIndex(metadata.messageId); }
+      catch { console.warn("Lexora index wake deferred to recovery schedule"); }
+    }
+  }
   const due=await nextDue();
   if(due){
     // One bounded delayed nudge per delivery, including on a duplicate that
