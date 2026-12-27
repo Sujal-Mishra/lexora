@@ -18,6 +18,8 @@ Uncompressed Linux dependency estimates in bytes, using the same compiled API fo
 | OCR | 70,332,601 | 42,771,407 |
 | Index | 189,130,017 | 189,130,017 |
 
+A second test mounted the local OCR models and FP32 conversion files too. Automatic tracing initially raised the API estimate to 720,051,769 bytes. Explicit exclusions reduced it to 222,486,472 bytes. OCR and index traces were 42,772,396 and 189,131,006 bytes respectively. The hosted worker uses remote OCR, so the local language files remain in the native service.
+
 Explicit native includes keep the Linux runtime and exclude conversion intermediates. The OCR function retains PDF.js legacy code, worker, fonts, maps, WASM and native Skia. The [standard Vercel limit](https://vercel.com/docs/functions/limitations) includes runtime layers. Local traces omit platform overhead and can have parser and optional dependency warnings. They include emitted JS entries because the tracer cannot fully parse the TS wrappers. **Only the actual build can establish final size.** After an isolated preview build with retrieval enabled, run `npm --prefix apps/api run check:functions` at the root. It inspects the three .func directories, enforces a conservative 250,000,000-byte ceiling, checks native files and hashes both model assets. Missing outputs fail.
 
 ### Remaining protected preview proof and rollback
