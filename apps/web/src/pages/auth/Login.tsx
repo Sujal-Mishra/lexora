@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { authApi } from "../../services/authApi";
 import { useAuth } from "../../services/AuthContext";
+import { ArchiveEmblem, ArchiveTopNav } from "../../components/archive/Archive";
 
 export function Login() {
   const navigate = useNavigate();
@@ -33,7 +34,10 @@ export function Login() {
   }
 
   if (user) return <Navigate to={returnTo} replace />;
-  return <div className="lx-auth-page">
+  return <div className="la-login">
+    <ArchiveTopNav home/>
+    <div className="lx-auth-page">
+    <div className="la-login-brand"><ArchiveEmblem/><h2>LEXORA.</h2><span className="la-mono">THE LEGAL ARCHIVE</span><p>Understand more. Search faster.</p><Link to="/" className="lx-link">Back to archive</Link></div>
     <div className="lx-auth-card">
       <div className="lx-kicker">Lexora · {developer ? "Developer preview" : "Chambers"}</div>
       <h1>{developer ? "Developer sign in." : "Sign in."}</h1>
@@ -60,6 +64,7 @@ export function Login() {
       <p className="lx-notice mt-6">
         {developer ? "Public account creation is closed during this preview." : <>New chambers? <Link className="lx-link" to="/auth/register">Create an account</Link></>}
       </p>
+    </div>
     </div>
   </div>;
 }

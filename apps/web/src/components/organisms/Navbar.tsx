@@ -3,6 +3,7 @@ import { NavLink, Link, useLocation, useNavigate } from "react-router-dom";
 import { LayoutDashboard, FolderOpen, BookOpen, Search, Building2, Settings, LogOut, Menu, X, Plus, ArrowUpRight, FilePenLine, Briefcase } from "lucide-react";
 import { useAuth } from "../../services/AuthContext";
 import { authApi } from "../../services/authApi";
+import { archiveVolumeFor } from "../archive/Archive";
 
 const workspaceLinks = [
   { label: "Overview", path: "/", icon: LayoutDashboard },
@@ -33,11 +34,14 @@ export function Navbar() {
     catch { setError("Unable to sign out. Try again."); }
     finally { setSigningOut(false); }
   };
+  const volume = archiveVolumeFor(location.pathname);
   const renderLinks = (links: typeof workspaceLinks) => links.map(({ label, path, icon: Icon }) => (
     <NavLink key={path} to={path} end={path === "/"} onClick={closeMenu}
       className={({ isActive }) => "lx-nav-link" + (isActive ? " is-active" : "")}
     >
-      <Icon size={18} strokeWidth={1.6} aria-hidden="true" />
+      <Icon size={18} strokeWidth={1.6} aria-hidden="true" className="la-nav-original-icon"/>
+      <i className="la-nav-folder-swatch" style={{background:archiveVolumeFor(path).color}} aria-hidden="true"/>
+      <span className="la-nav-folder-num" aria-hidden="true">{archiveVolumeFor(path).code}</span>
       <span>{label}</span>
     </NavLink>
   ));
@@ -52,14 +56,16 @@ export function Navbar() {
       </header>
       {expanded && <button type="button" className="lx-mobile-overlay" aria-label="Close navigation" onClick={closeMenu}/>}
       <aside id="lexora-sidebar" className={"lx-sidebar" + (expanded ? " is-open" : "")}>
-        <Link to="/" className="lx-brand" onClick={closeMenu}>
-          <strong>Lexora<span>.</span></strong>
-          <small>Legal intelligence workspace</small>
-        </Link>
+        <div className="la-sidebar-volume">
+          <Link to="/" className="la-sidebar-back" onClick={closeMenu}>← BACK TO ARCHIVE</Link>
+          <strong className="la-side-number">{volume.code} <i style={{background:volume.color}}/></strong>
+          <div className="la-side-meta">LX-ARC-{volume.code}<br/>{volume.series}</div>
+          <p>{volume.title} · Lexora legal intelligence workspace.</p>
+        </div>
         <div className="lx-sidebar-body">
           <Link className="lx-button lx-button-primary lx-sidebar-upload" to="/upload" onClick={closeMenu}><Plus size={17} aria-hidden="true" /> New document</Link>
           <nav aria-label="Workspace navigation">
-            <p className="lx-nav-heading">Workspace</p>
+            <p className="lx-nav-heading">All volumes · archive index</p>
             {renderLinks(workspaceLinks.filter(link=>user?.role!=="staff"||link.path!=="/drafts"))}
             <p className="lx-nav-heading">Administration</p>
             {renderLinks(adminLinks)}

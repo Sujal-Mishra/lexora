@@ -1,7 +1,8 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { ChambersLayout } from './components/layout/ChambersLayout';
 import { DashboardPage } from './pages/dashboard';
+import { ArchiveHome } from './components/archive/Archive';
 import { DocumentsPage, DocumentViewerPage } from './pages/documents';
 import { UploadPage } from './pages/upload';
 import { SummaryPage } from './pages/summary';
@@ -20,17 +21,24 @@ function PublicAccountRoute({ children }: { children: React.ReactNode }) {
   return config.registrationEnabled ? <>{children}</> : <Navigate to="/auth/login" replace />;
 }
 
+function RouteScroll() {
+  const { pathname, hash } = useLocation();
+  React.useLayoutEffect(() => { if (!hash) window.scrollTo({top:0,left:0,behavior:"instant"}); }, [pathname, hash]);
+  return null;
+}
+
 export const App: React.FC = () => {
   return (
     <BrowserRouter>
+      <RouteScroll/>
       <AuthProvider>
       <Routes>
         <Route
           path="/"
           element={
-            <ChambersLayout>
+            <ArchiveHome>
               <DashboardPage />
-            </ChambersLayout>
+            </ArchiveHome>
           }
         />
         <Route

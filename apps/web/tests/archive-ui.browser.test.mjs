@@ -1,0 +1,60 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+const config=process.env.LEXORA_BROWSER_DRIVER&&process.env.LEXORA_CHROME_EXECUTABLE&&process.env.LEXORA_ARCHIVE_PREVIEW_URL;
+test("archive has accessible dossiers, real route transitions, guest protection and responsive layouts",{skip:!config,timeout:90000},async()=>{
+ const {chromium}=await import(pathToFileURL(process.env.LEXORA_BROWSER_DRIVER).href);
+ const browser=await chromium.launch({headless:true,executablePath:process.env.LEXORA_CHROME_EXECUTABLE});
+ const origin=process.env.LEXORA_ARCHIVE_PREVIEW_URL;
+ const errors=[];
+ try{
+  const page=await browser.newPage({viewport:{width:1440,height:900}});page.on("pageerror",e=>errors.push(e.message));
+  await page.goto(origin+"/?preview=workspace");
+  await page.getByRole("heading",{name:"LEXORA."}).waitFor();
+  assert.equal(await page.getByRole("link",{name:/^Open volume /}).count(),8);
+  await page.screenshot({path:process.env.TEMP+"/lexora-archive-desktop.png"});
+  await page.getByRole("link",{name:"Open volume 03 Matters",exact:true}).locator(".la-folder-tab").hover();
+  await page.getByRole("heading",{name:"VOL. 03 · Matters",exact:true}).waitFor();
+  await page.getByRole("link",{name:"Open vol. 03",exact:true}).click();
+  await page.getByRole("heading",{name:"Matters.",exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>scrollY),0);
+  await page.getByText("Sample matter",{exact:true}).waitFor();
+  await page.screenshot({path:process.env.TEMP+"/lexora-archive-matters.png"});
+  await page.getByRole("link",{name:"Home",exact:true}).click();
+  await page.getByRole("link",{name:"Open volume 02 Documents",exact:true}).locator(".la-folder-tab").click();
+  await page.getByRole("heading",{name:"Documents.",exact:true}).waitFor();
+  await page.getByRole("button",{name:"Sample case memorandum",exact:true}).click();
+  await page.getByText("Illustrative content for layout testing only.",{exact:false}).first().waitFor();
+  await page.getByRole("link",{name:"Home",exact:true}).click();
+  await page.getByRole("link",{name:"Open volume 05 Legal research",exact:true}).focus();
+  await page.keyboard.press("Enter");await page.getByRole("heading",{name:"Search.",exact:true}).waitFor();
+  await page.getByRole("link",{name:"Home",exact:true}).click();
+  const drag=page.getByRole("link",{name:"Open volume 03 Matters",exact:true}).locator(".la-folder-tab");
+  await drag.hover();
+  const box=await drag.boundingBox();
+  assert.ok(box);
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+  await page.mouse.down();
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2-50,{steps:8});
+  await page.mouse.up();
+  await page.getByRole("heading",{name:"Matters.",exact:true}).waitFor();
+  await page.goto(origin+"/?preview=guest");await page.getByRole("heading",{name:"LEXORA."}).waitFor();
+  assert.equal(await page.getByText("Sample case memorandum",{exact:true}).count(),0);
+  await page.getByRole("link",{name:"Open volume 02 Documents",exact:true}).locator(".la-folder-tab").click();
+  await page.waitForURL(/\/auth\/login/);await page.getByRole("heading",{name:"Developer sign in."}).waitFor();
+  assert.equal(await page.getByText("Sample case memorandum",{exact:true}).count(),0);
+  await page.screenshot({path:process.env.TEMP+"/lexora-archive-login.png"});
+  for(const width of [768,390,320]){
+   await page.setViewportSize({width,height:width===768?1024:844});
+   await page.goto(origin+"/?preview=workspace");
+   await page.getByRole("heading",{name:"LEXORA."}).waitFor();
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1), "No horizontal overflow at "+width);
+   await page.screenshot({path:process.env.TEMP+"/lexora-archive-"+width+".png"});
+   await page.getByRole("link",{name:"Open volume 03 Matters",exact:true}).locator(".la-folder-tab").click();
+   await page.getByRole("heading",{name:"Matters.",exact:true}).waitFor();
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1), "No volume overflow at "+width);
+   await page.screenshot({path:process.env.TEMP+"/lexora-archive-matter-"+width+".png"});
+  }
+  assert.deepEqual(errors,[]);
+ }finally{await browser.close()}
+});
