@@ -15,6 +15,16 @@ const volumes: Volume[] = [
   {title:"New document",path:"/upload",code:"07",series:"IV · RECORDS",description:"Bring a new legal document into your chambers for processing and review.",index:["Upload","Processing","Document record"],color:"#9f978b",ink:"#211e19"},
   {title:"Account",path:"/settings",code:"08",series:"IV · RECORDS",description:"Manage your profile and chambers preferences.",index:["Profile","Chambers","Account settings"],color:"#403a34",ink:"#fffaf0"},
 ];
+const sheetDescriptions: Record<string, string[]> = {
+  "01": ["Return to the records you recently opened.", "Check current extraction and document processing.", "Review the latest generated intelligence briefs."],
+  "02": ["Browse and organize the documents in your chambers.", "Open the original source file.", "Read and verify the extracted document text."],
+  "03": ["Group the records that belong to a legal matter.", "Review the chronology with its supporting sources.", "Compare conflicting information between documents."],
+  "04": ["Read the structured brief for a processed document.", "Review the key points identified during extraction.", "Return to the original document to verify the record."],
+  "05": ["Find documents by title, keyword and category.", "Locate relevant passages in indexed records.", "Explore supported judgment research when enabled."],
+  "06": ["Organize and reopen saved working drafts.", "Prepare your own legal writing.", "Use the document editor and its source references."],
+  "07": ["Select a supported document for upload.", "Follow its processing progress.", "Open the document after it has been processed."],
+  "08": ["Review your account and profile.", "Access your chambers information.", "Manage available account preferences."],
+};
 export const archiveVolumeFor = (pathname: string) => pathname === "/portal"
   ? {title:"Chambers portal",code:"09",series:"V · ADMINISTRATION",color:"#d9d7d3",ink:"#26231f"}
   : volumes.find(v => v.path !== "/#recent" && (pathname === v.path || pathname.startsWith(v.path + "/"))) || volumes[0];
@@ -57,9 +67,17 @@ function FolderDeck({items,selected,setSelected}:{items:Volume[];selected:Volume
         className={"la-folder"+(v.code===selected.code?" is-selected":"")} style={{"--folder":v.color,"--folder-ink":v.ink,"--tab":((i%4)*19+1)+"%","--level":i} as CSSProperties}
         onPointerEnter={()=>setSelected(v)} onFocus={()=>setSelected(v)} onPointerDown={e=>startDrag(e,v)} onPointerUp={e=>stopDrag(e,v)} onPointerCancel={()=>{pointer.current=null}}
         onClick={e=>{if(didDrag.current){e.preventDefault();didDrag.current=false}}}>
-        <div className="la-folder-tab"><small>VOL. {v.code}</small><span>{v.title}</span><ArrowUpRight size={13}/></div>
-        <div className="la-folder-spine"><span>LX-ARC-{v.code} | {v.title}</span><span>{v.series}</span></div>
-        <div className="la-folder-sheet" aria-hidden="true"><span>INDEX {v.code}</span><span>{v.index.join("  /  ")}</span></div>
+        <div className="la-folder-face">
+          <div className="la-folder-tab"><small>VOL. {v.code}</small><span>{v.title}</span><ArrowUpRight size={13}/></div>
+          <div className="la-folder-spine"><span>LX-ARC-{v.code} | {v.title}</span><span className="la-spine-series">{v.series}</span><span className="la-spine-hint" aria-hidden="true">⠿ DRAG UP OR CLICK <ArrowUp size={14}/></span></div>
+          <div className="la-folder-sheet" aria-hidden="true">
+            <div className="la-inner-sheet">
+              <div className="la-sheet-row la-sheet-head"><span>NO.</span><span>SECTION</span><span>{v.title.toUpperCase()} · INDEX</span></div>
+              {v.index.map((entry,j)=><div className="la-sheet-row" key={entry}><span>{String(j+1).padStart(2,"0")}</span><span>{entry}</span><span>{sheetDescriptions[v.code]?.[j]||entry}</span></div>)}
+            </div>
+            <div className="la-sheet-edge" />
+          </div>
+        </div>
       </Link>)}
     </div>
     <div className="la-archive-front">

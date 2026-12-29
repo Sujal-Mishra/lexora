@@ -13,6 +13,15 @@ test("archive has accessible dossiers, real route transitions, guest protection 
   await page.getByRole("heading",{name:"LEXORA."}).waitFor();
   assert.equal(await page.getByRole("link",{name:/^Open volume /}).count(),8);
   await page.screenshot({path:process.env.TEMP+"/lexora-archive-desktop.png"});
+  const dossier=page.getByRole("link",{name:"Open volume 06 Drafts",exact:true});
+  const original=await dossier.locator(".la-folder-tab").boundingBox();
+  await dossier.locator(".la-folder-tab").hover();
+  await page.waitForFunction(()=>{const el=document.querySelector('[aria-label="Open volume 06 Drafts"] .la-folder-face');return el && new DOMMatrixReadOnly(getComputedStyle(el).transform).m42 < -175;});
+  const raised=await dossier.locator(".la-folder-tab").boundingBox();
+  assert.ok(original.y-raised.y>175, "Dossier lifts a substantial distance");
+  assert.equal(await dossier.locator(".la-sheet-row").count(),4);
+  await page.screenshot({path:process.env.TEMP+"/lexora-archive-extracted.png"});
+  await page.mouse.move(10,10);
   await page.getByRole("link",{name:"Open volume 03 Matters",exact:true}).locator(".la-folder-tab").hover();
   await page.getByRole("heading",{name:"VOL. 03 · Matters",exact:true}).waitFor();
   await page.getByRole("link",{name:"Open vol. 03",exact:true}).click();
