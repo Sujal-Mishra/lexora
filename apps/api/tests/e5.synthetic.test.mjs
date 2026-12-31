@@ -74,6 +74,9 @@ test("real pinned E5 tokenizer, strict multilingual ceiling, vectors and disposa
     assert.ok(maxDifference<=1e-6,"identical inputs should match within tolerance");
     const query=(await engine.embedQueries([sample[0]]))[0];
     assert.ok(query.some((value,i)=>Math.abs(value-vectors[0][i])>1e-5),"query/passage prefixes must be distinct");
+    const concurrent=Array.from({length:64},()=>engine.embedQueries([sample[0]]));
+    await assert.rejects(engine.embedQueries([sample[0]]),/busy/);
+    for(const [result] of await Promise.all(concurrent))assert.deepEqual(result,query);
     const pages=[{page:1,text:"Section 9\n"+"The notice record was submitted. ".repeat(90)},
       {page:2,text:"धारा ९\n"+"लिखित सूचना का अभिलेख पेश किया गया। ".repeat(90)}];
     const result=chunkLegalDocument(pages,{documentId:"synthetic",tokenCounter:engine.tokenCounter,targetTokens:352,maxTokens:384});

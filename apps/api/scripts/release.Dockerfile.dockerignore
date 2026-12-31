@@ -1,0 +1,16 @@
+**
+!api/*.ts
+!vercel.json
+!apps/api/package.json
+!apps/api/package-lock.json
+!apps/api/tsconfig.json
+!apps/api/src/**
+!apps/api/scripts/**
+!apps/api/tests/**
+!apps/api/drizzle/**
+!apps/api/public-precedent/**
+**/.env*
+**/node_modules/**
+**/*.pdf
+**/*.onnx
+**/*.traineddata

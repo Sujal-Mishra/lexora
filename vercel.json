@@ -31,15 +31,16 @@
   ],
   "functions": {
     "api/index.ts": {
-      "includeFiles": "apps/api/{package.json,.e5-assets/**,dist/**}",
-      "excludeFiles": "apps/api/node_modules/{onnxruntime-node/bin/napi-v6/{darwin,win32}/**,onnxruntime-node/bin/napi-v6/linux/arm64/**,tokenizers/*.{darwin,win32,android,linux-arm,linux-x64-musl}*,@electric-sql/**}"
+      "includeFiles": "apps/api/{package.json,dist/**,.e5-assets/{model-uint8.onnx,tokenizer.json},node_modules/{tokenizers/tokenizers.linux-x64-gnu.node,onnxruntime-node/bin/napi-v6/linux/x64/**}}",
+      "excludeFiles": "apps/api/{.ocr-runtime/**,.e5-assets/{*fp32*,*manifest*,*.part},node_modules/{onnxruntime-node/bin/napi-v6/{darwin,win32}/**,onnxruntime-node/bin/napi-v6/linux/arm64/**,tokenizers/*.{darwin,win32,android,linux-arm,linux-x64-musl}*,@electric-sql/**}}"
     },
     "api/ocr-queue.ts": {
       "maxDuration": 300,
       "regions": [
         "iad1"
       ],
-      "includeFiles": "apps/api/{dist/**,node_modules/pdfjs-dist/**,node_modules/@napi-rs/canvas*/**}",
+      "includeFiles": "apps/api/{dist/**,node_modules/pdfjs-dist/{legacy/build/*.mjs,standard_fonts/**,cmaps/**,wasm/**,package.json},node_modules/@napi-rs/canvas*/**}",
+      "excludeFiles": "apps/api/{.ocr-runtime/**,.e5-assets/{*fp32*,*manifest*,*.part},node_modules/{@electric-sql/**,pdfjs-dist/**/*.map,onnxruntime-node/**,tokenizers/**}}",
       "experimentalTriggers": [
         {
           "type": "queue/v2beta",
@@ -55,8 +56,8 @@
       "regions": [
         "iad1"
       ],
-      "includeFiles": "apps/api/.e5-assets/**",
-      "excludeFiles": "apps/api/node_modules/{onnxruntime-node/bin/napi-v6/{darwin,win32}/**,onnxruntime-node/bin/napi-v6/linux/arm64/**,tokenizers/*.{darwin,win32,android,linux-arm,linux-x64-musl}*,@electric-sql/**}",
+      "includeFiles": "apps/api/{.e5-assets/{model-uint8.onnx,tokenizer.json},node_modules/{tokenizers/tokenizers.linux-x64-gnu.node,onnxruntime-node/bin/napi-v6/linux/x64/**}}",
+      "excludeFiles": "apps/api/{.ocr-runtime/**,.e5-assets/{*fp32*,*manifest*,*.part},node_modules/{onnxruntime-node/bin/napi-v6/{darwin,win32}/**,onnxruntime-node/bin/napi-v6/linux/arm64/**,tokenizers/*.{darwin,win32,android,linux-arm,linux-x64-musl}*,@electric-sql/**}}",
       "experimentalTriggers": [
         {
           "type": "queue/v2beta",

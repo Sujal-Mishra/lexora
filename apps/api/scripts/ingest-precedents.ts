@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, stat, readFile, rename, writeFile } from "node:fs/promises";
+import { parseManifest, boundedPdf, MAX_PDF_BYTES, type Entry } from "../src/publicPrecedent/manifest.js";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
@@ -15,18 +16,23 @@ const connectionString = process.env.LEXORA_PRECEDENT_DATABASE_URL;
 if (!values.manifest || !values["pdf-dir"] || !connectionString) {
   throw new Error("Usage: LEXORA_PRECEDENT_DATABASE_URL=... precedents:ingest -- --manifest <file> --pdf-dir <dir>");
 }
-type Entry = { path: string; year: number; title: string; bench: string; neutralCitation: string; reporterCitation: string | null; decisionDate: string };
 const pdfDir = path.resolve(values["pdf-dir"]);
-const entries = JSON.parse(await readFile(values.manifest, "utf8")) as Entry[];
+if ((await stat(values.manifest)).size > 4_000_000) throw Error("Manifest exceeds byte limit");
+const entries = parseManifest(JSON.parse(await readFile(values.manifest, "utf8")));
 await mkdir(pdfDir, { recursive: true });
 
 async function pdf(entry: Entry): Promise<{ data: Buffer; url: string }> {
   const url = `${DATTAM_ORIGIN}/data/pdf/year=${entry.year}/english/${entry.path}_EN.pdf`;
   const file = path.join(pdfDir, entry.path + "_EN.pdf");
-  try { return { data: await readFile(file), url }; } catch { /* not downloaded yet */ }
-  const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+  try {
+    if ((await stat(file)).size > MAX_PDF_BYTES) throw Error("Cached PDF exceeds limit");
+    return { data: await boundedPdf(new Response(new Uint8Array(await readFile(file)))), url };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(60_000) });
   if (!response.ok) throw new Error("download " + response.status);
-  const data = Buffer.from(await response.arrayBuffer());
+  const data = await boundedPdf(response);
   await writeFile(file + ".part", data); await rename(file + ".part", file);
   return { data, url };
 }
@@ -34,6 +40,7 @@ async function pageTexts(data: Buffer): Promise<string[]> {
   const task = getDocument({ data: new Uint8Array(data), verbosity: 0, isEvalSupported: false });
   try {
     const document = await task.promise, pages: string[] = [];
+    if (document.numPages > 100) throw Error("PDF exceeds page limit");
     for (let number = 1; number <= document.numPages; number++) {
       const content = await (await document.getPage(number)).getTextContent();
       pages.push(content.items.map(item => "str" in item ? item.str + (item.hasEOL ? "\n" : "") : "").join("").replaceAll("\0", ""));

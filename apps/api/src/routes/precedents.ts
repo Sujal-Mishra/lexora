@@ -28,6 +28,8 @@ function corpus() {
 }
 
 const searchBody = z.object({
+  court: z.string().trim().min(1).max(300).optional(),
+  citation: z.string().trim().min(1).max(300).optional(),
   query: z.string().trim().min(1).max(1000),
   mode: z.enum(["hybrid", "semantic", "lexical"]).default("hybrid"),
   year: z.number().int().min(1900).max(2100).optional(),

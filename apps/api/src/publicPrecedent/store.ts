@@ -101,6 +101,10 @@ export class PublicPrecedentStore {
   private scope(input:PublicSearch){
     const params:unknown[]=[this.collection,input.country];
     const where=["c.collection=$1","c.country=$2","c.withdrawn_at is null","e.active"];
+    if(input.citation!==undefined){
+      params.push(neutralKey(input.citation));
+      where.push("c.neutral_key=$"+params.length);
+    }
     for(const [key,column] of [["jurisdiction","c.jurisdiction"],["court","c.court"],["bench","e.bench"],["year","e.decision_year"],["courtLevel","e.court_level"],["language","e.language"]] as const){
       if(input[key]!==undefined){params.push(input[key]);where.push(column+"=$"+params.length);}
     }

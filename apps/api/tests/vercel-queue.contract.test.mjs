@@ -4,6 +4,16 @@ import {queueEnabled,producerEnabled,notifyFinalizedDocument,deliveryReceipt,con
 const env={LEXORA_PROTECTED_PREVIEW:"1",LEXORA_AUTH_MODE:"developer",LEXORA_OCR_QUEUE_ENABLED:"1",LEXORA_STORAGE_MODE:"blob",LEXORA_OCR_PROVIDER:"remote",LEXORA_HOSTED_INGESTION_READY:"1"};
 const message={version:1,kind:"wake"};
 const meta={messageId:"msg_fixture",topicName:OCR_QUEUE_TOPIC,deliveryCount:1};
+test("OCR outage preserves retry and wakes pending indexes only on valid enabled deliveries",async()=>{
+ const ids=[];
+ const deliver=(body,enabled)=>consumeWake(body,meta,async()=>{throw Error("OCR offline");},
+   async()=>null,undefined,{...env,LEXORA_RETRIEVAL_ENABLED:enabled},async id=>{ids.push(id);});
+ assert.equal(await deliver({},"1"),"invalid");
+ await assert.rejects(deliver(message,"0"),/OCR offline/);
+ assert.deepEqual(ids,[]);
+ await assert.rejects(deliver(message,"1"),/OCR offline/);
+ assert.deepEqual(ids,[meta.messageId]);
+});
 const scheduled={scheduleId:"sch_fixture",executionId:"schx_fixture",name:OCR_RECOVERY_NAME,namespace:"default",scheduledAt:new Date().toISOString(),expression:OCR_RECOVERY_CRON,source:"static"};
 test("producer and consumer gates are fail-closed independently",()=>{
  assert.equal(queueEnabled({}),false);assert.equal(producerEnabled({}),false);
@@ -104,6 +114,14 @@ test("hosted configuration keeps the indexer private and triggered by its own to
  const indexer=config.functions["api/search-queue.ts"];
  assert.equal(indexer.experimentalTriggers[0].topic,INDEX_QUEUE_TOPIC);assert.equal(indexer.maxDuration,300);
  assert.equal(config.functions["api/ocr-queue.ts"].experimentalTriggers[0].topic,OCR_QUEUE_TOPIC);
+ for(const fn of Object.values(config.functions)){
+   assert.ok(fn.excludeFiles.includes(".ocr-runtime/**"));
+   assert.ok(fn.excludeFiles.includes("*fp32*"));
+ }
+ for(const key of ["api/index.ts","api/search-queue.ts"]){
+   assert.ok(config.functions[key].includeFiles.includes("model-uint8.onnx"));
+   assert.ok(config.functions[key].includeFiles.includes("tokenizer.json"));
+ }
  for(const fn of Object.values(config.functions))for(const key of ["includeFiles","excludeFiles"])assert.ok((fn[key]??"").length<=256);
 });
 test("only the approved model can be uploaded or placed in a build",async()=>{
