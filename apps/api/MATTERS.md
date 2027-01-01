@@ -43,3 +43,17 @@ Run locally with `npm run dev` and `npm run worker:local`. Test with `npm run te
 Analysis runs in a worker thread (`analysisRunner.ts`), so a large matter does not hold up other requests. One run produces both views; results stay in memory, up to 20 matters per server, under a key that changes when a document is added, removed, renamed or read again. Nothing is written to the database. At most two matters run at once and 20 wait; each run has 120 seconds and 1 GB.
 
 A matter holding more than 40 million characters of extracted text is refused with a message (413) before it is loaded. On an Apple M4, a synthetic matter of that size took about 17 seconds. Hosted speed has not been measured.
+
+
+## Consistent evidence and finding reviews
+
+One metadata query establishes the exact member/status/warning counts, content digest and size. Worker admission may wait; before loading any page data, the loader starts a short repeatable-read transaction and validates that key again. Concurrent revisions are rejected with HTTP 409 and never cached under the old key. Oversized matters are refused with HTTP 413 before the page data is transferred. No transaction stays open while the worker runs or a cached result is used.
+
+The conflict API returns a revision fingerprint; the web includes it in every decision. Existing clients may omit it, but cannot review a finding absent from the current analysis. Unknown/stale finding IDs return 404, and an explicitly stale revision returns 409. A valid finding is rechecked under short matter, member, document and extraction locks at commit; evidence changed after analysis returns 409, not a discarded or incorrect review. Counsel role is checked at request entry and again before the write. Existing valid finding decisions remain intact (no schema migration or rewrite of review history).
+
+Regression checks:
+
+- npm run build --prefix apps/api
+- node --test apps/api/tests/matter-integrity.integration.test.mjs
+- for real PostgreSQL MVCC and lock interleavings, set LEXORA_TEST_MATTER_REAL_PG=1 and rerun the test; it provisions a fresh loopback-only pgvector/PG17 container and removes only that container.
+- archive.browser.integration.test.mjs covers a stale conflict card and its explicit refresh workflow with the real Hono API and browser.
