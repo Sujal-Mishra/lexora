@@ -8,7 +8,9 @@ const entry = z.object({
   neutralCitation: z.string().regex(/^\d{4} INSC \d{1,8}$/),
   reporterCitation: z.string().max(300).nullable(),
   decisionDate: z.string().date(),
-}).strict().refine(row => row.path.startsWith(row.year+"_") && row.decisionDate.startsWith(row.year+"-"));
+  // Trusted digest from prior source review; never generated from bytes during ingestion.
+  expectedSha256: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict().refine(row => row.path.startsWith(row.year+"_") && row.decisionDate.startsWith(row.year+"-") && row.neutralCitation.startsWith(row.year+" "));
 
 export type Entry = z.infer<typeof entry>;
 export function parseManifest(input:unknown):Entry[]{
@@ -28,7 +30,7 @@ export function parseManifest(input:unknown):Entry[]{
 }
 
 export const MAX_PDF_BYTES=8_000_000;
-export async function boundedPdf(response:Response){
+export async function boundedPdfBytes(response:Response){
   if(!response.ok||!response.body)throw Error("PDF unavailable");
   const reader=response.body.getReader();
   const parts:Uint8Array[]=[];
@@ -45,7 +47,10 @@ export async function boundedPdf(response:Response){
       parts.push(value);
     }
   }finally{reader.releaseLock();}
-  const data=Buffer.concat(parts);
+  return Buffer.concat(parts);
+}
+export function requirePdf(data:Buffer){
   if(data.subarray(0,5).toString()!=="%PDF-")throw Error("Expected PDF");
   return data;
 }
+export async function boundedPdf(response:Response){ return requirePdf(await boundedPdfBytes(response)); }
