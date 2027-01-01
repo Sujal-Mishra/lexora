@@ -29,7 +29,7 @@
     "benchmark:release": "npm run build && node scripts/benchmark-release.mjs",
     "evaluate:precedents": "npm run build && node scripts/evaluate-precedents.mjs",
     "check:functions": "node scripts/check-functions.mjs",
-    "test:release": "npm run build && node --test tests/hosted-proof-config.test.mjs tests/hosted-preview-origin.test.mjs tests/manifest.test.mjs tests/matters.integration.test.mjs tests/vercel-queue.contract.test.mjs tests/public-precedent.integration.test.mjs tests/retrieval.integration.test.mjs tests/ocr.synthetic.test.mjs tests/remote-ocr.contract.test.mjs tests/retrieval-ranking.synthetic.test.mjs tests/legal-chunker.synthetic.test.mjs tests/retrieval-preflight.test.mjs tests/e5.synthetic.test.mjs",
+    "test:release": "npm run build && node --test tests/hosted-native-prune.test.mjs tests/hosted-proof-config.test.mjs tests/hosted-preview-origin.test.mjs tests/manifest.test.mjs tests/matters.integration.test.mjs tests/vercel-queue.contract.test.mjs tests/public-precedent.integration.test.mjs tests/retrieval.integration.test.mjs tests/ocr.synthetic.test.mjs tests/remote-ocr.contract.test.mjs tests/retrieval-ranking.synthetic.test.mjs tests/legal-chunker.synthetic.test.mjs tests/retrieval-preflight.test.mjs tests/e5.synthetic.test.mjs",
     "test:public-precedent": "npm run build && node --test tests/public-precedent.integration.test.mjs"
   },
   "dependencies": {

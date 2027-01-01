@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "vite",
   "installCommand": "npm ci --prefix apps/api --workspaces=false --no-audit --no-fund && npm ci --prefix apps/web --workspaces=false --no-audit --no-fund",
-  "buildCommand": "npm --prefix apps/api run build && node apps/api/dist/hostedSearchModel.js fetch && npm --prefix apps/web run build",
+  "buildCommand": "npm --prefix apps/api run build && node apps/api/dist/hostedSearchModel.js fetch && node apps/api/dist/pruneHostedNative.js && npm --prefix apps/web run build",
   "outputDirectory": "apps/web/dist",
   "rewrites": [
     {
