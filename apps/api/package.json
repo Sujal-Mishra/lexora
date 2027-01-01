@@ -25,6 +25,7 @@
     "retrieval:preflight": "node dist/retrievalPreflight.js",
     "retrieval:index-one": "node dist/retrievalWorker.js",
     "test:matters": "npm run build && node --test tests/case-analysis.synthetic.test.mjs tests/analysis-runner.synthetic.test.mjs tests/matters.integration.test.mjs",
+    "test:matter-deadline": "npm run build && node --test tests/matter-deadline.integration.test.mjs",
     "benchmark:release": "npm run build && node scripts/benchmark-release.mjs",
     "evaluate:precedents": "npm run build && node scripts/evaluate-precedents.mjs",
     "check:functions": "node scripts/check-functions.mjs",
