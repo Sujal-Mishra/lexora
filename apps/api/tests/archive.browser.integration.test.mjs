@@ -137,6 +137,33 @@ test("archive volumes exercise authenticated Lexora backend and tenant isolation
     const matterId=new URL(page.url()).pathname.split("/").pop();
     assert.equal((await request(other,"GET","/matters/"+matterId)).status(),404);
     assert.equal((await (await request(ctx,"GET","/matters/"+matterId)).json()).title,"Archive integration matter");
+    // Two synthetic records create a real finding. Simulate a stale open tab
+    // by correcting the extraction while that card is still displayed.
+    const reviewDocs = [randomUUID(), randomUUID()];
+    const conflictPages = date => JSON.stringify([{page:1,text:"The accident took place on "+date+" near Shivaji Chowk.",source:"text-layer",confidence:null}]);
+    for (let i=0; i<reviewDocs.length; i++) {
+      await pool.query("insert into documents(id,tenant_id,uploaded_by,title,filename,status,storage_key) values($1,$2,$3,$4,'synthetic.pdf','ready','synthetic')",[reviewDocs[i],alpha.tenant.id,alpha.user.id,"Synthetic conflict "+i]);
+      await pool.query("insert into document_extractions(document_id,tenant_id,page_results,warnings) values($1,$2,$3::jsonb,'[]')",[reviewDocs[i],alpha.tenant.id,conflictPages(i===0?"12.03.2023":"21.03.2023")]);
+    }
+    assert.equal((await request(ctx,"POST","/matters/"+matterId+"/documents",{documentIds:reviewDocs})).status(),200);
+    await page.getByRole("button",{name:"Inconsistencies",exact:true}).click();
+    await page.getByRole("button",{name:"Not a conflict",exact:true}).waitFor();
+    await page.getByRole("button",{name:"Real conflict",exact:true}).click();
+    await page.getByRole("button",{name:"Reopen",exact:true}).waitFor();
+    assert.equal((await pool.query("select state from matter_conflict_reviews where matter_id=$1",[matterId])).rows[0].state,"confirmed");
+    await page.getByRole("button",{name:"Reopen",exact:true}).click();
+    await page.getByRole("button",{name:"Not a conflict",exact:true}).waitFor();
+    await pool.query("update document_extractions set page_results=$2::jsonb where document_id=$1",[reviewDocs[1],conflictPages("12.03.2023")]);
+    const rejectedReview = page.waitForResponse(response => response.request().method()==="PUT" && response.url().includes("/conflicts/"));
+    await page.getByRole("button",{name:"Not a conflict",exact:true}).click();
+    assert.equal((await rejectedReview).status(),409);
+    await page.getByText("The finding is no longer current. Your decision was not saved.",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Not a conflict",exact:true}).count(),0);
+    assert.equal((await pool.query("select 1 from matter_conflict_reviews where matter_id=$1",[matterId])).rowCount,0);
+    await page.getByRole("button",{name:"Refresh findings",exact:true}).click();
+    await page.getByRole("heading",{name:"No conflicts found",exact:true}).waitFor();
+    logPhase("stale finding rejected, no review saved, refreshed evidence");
+
     await open("04","Intelligence briefs","Briefs.");
     await page.getByRole("link",{name:"Read brief",exact:true}).first().waitFor();
     await open("05","Legal research","Search.");

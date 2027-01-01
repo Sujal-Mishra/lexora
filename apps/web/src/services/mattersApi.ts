@@ -9,7 +9,7 @@ export type Review = "open" | "confirmed" | "dismissed";
 export interface Conflict { id: string; kind: "date" | "amount" | "name" | "reference" | "statement"; label: string; strength: "strong" | "possible"; note: string; sides: Array<{ value: string; sources: SourceRef[] }>; review: Review }
 interface Analysis { analysed: number; waiting: number; failed: number; unreadPages: number }
 export interface Timeline extends Analysis { events: TimelineEvent[] }
-export interface Conflicts extends Analysis { conflicts: Conflict[] }
+export interface Conflicts extends Analysis { revision: string; conflicts: Conflict[] }
 export interface MatterDetails { title: string; caseNumber?: string; courtName?: string }
 
 const at = (id: string, rest = "") => "/matters/" + encodeURIComponent(id) + rest;
@@ -26,5 +26,5 @@ export const mattersApi = {
   removeDocument: (id: string, documentId: string) => send(at(id, "/documents/" + encodeURIComponent(documentId)), { method: "DELETE" }),
   timeline: (id: string, signal?: AbortSignal) => apiJson<Timeline>(at(id, "/timeline"), { signal }),
   conflicts: (id: string, signal?: AbortSignal) => apiJson<Conflicts>(at(id, "/conflicts"), { signal }),
-  review: (id: string, conflictId: string, state: Review) => send(at(id, "/conflicts/" + conflictId), jsonRequest("PUT", { state })),
+  review: (id: string, conflictId: string, state: Review, revision: string) => send(at(id, "/conflicts/" + conflictId), jsonRequest("PUT", { state, revision })),
 };
