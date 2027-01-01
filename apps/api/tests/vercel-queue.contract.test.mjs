@@ -17,6 +17,9 @@ test("OCR outage preserves retry and wakes pending indexes only on valid enabled
 const scheduled={scheduleId:"sch_fixture",executionId:"schx_fixture",name:OCR_RECOVERY_NAME,namespace:"default",scheduledAt:new Date().toISOString(),expression:OCR_RECOVERY_CRON,source:"static"};
 test("producer and consumer gates are fail-closed independently",()=>{
  assert.equal(queueEnabled({}),false);assert.equal(producerEnabled({}),false);
+ assert.equal(queueEnabled({...env,LEXORA_ISOLATED_HOSTED_PROOF:"1",VERCEL_ENV:"production"}),false);
+ assert.equal(queueEnabled({...env,LEXORA_ISOLATED_HOSTED_PROOF:"1"}),false);
+ assert.equal(queueEnabled({...env,LEXORA_ISOLATED_HOSTED_PROOF:"1",VERCEL_ENV:"preview"}),true);
  assert.equal(queueEnabled({...env,LEXORA_HOSTED_INGESTION_READY:"0"}),true);
  assert.equal(producerEnabled({...env,LEXORA_HOSTED_INGESTION_READY:"0"}),false);
  for(const key of ["LEXORA_PROTECTED_PREVIEW","LEXORA_AUTH_MODE","LEXORA_OCR_QUEUE_ENABLED","LEXORA_STORAGE_MODE","LEXORA_OCR_PROVIDER"])assert.equal(queueEnabled({...env,[key]:"wrong"}),false);

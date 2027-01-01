@@ -19,7 +19,17 @@ const protectedPreviewOrigins = new Set([
 ]);
 export function allowedWebOrigin(origin: string, requestUrl: string) {
   if (process.env.LEXORA_PROTECTED_PREVIEW !== "1") return origin === webOrigin;
-  if (!protectedPreviewOrigins.has(origin)) return false;
+  // A protected, explicitly opted-in isolated proof must be reachable through
+  // its immutable deployment URL without assigning production aliases. Vercel
+  // sets VERCEL_URL to that unique host. Never use Host/Forwarded headers or a
+  // browser-supplied origin to choose it, and do not relax production access.
+  const deploymentHost = process.env.VERCEL_URL?.trim();
+  const isolatedProofOrigin =
+    process.env.LEXORA_ISOLATED_HOSTED_PROOF === "1" &&
+    process.env.VERCEL_ENV?.trim() === "preview" &&
+    deploymentHost && /^lexora-[a-z0-9-]+\.vercel\.app$/.test(deploymentHost)
+      ? "https://" + deploymentHost : null;
+  if (!protectedPreviewOrigins.has(origin) && origin !== isolatedProofOrigin) return false;
   try {
     const url = new URL(requestUrl);
     // The Vercel Web Request keeps the actual request URL; do not infer

@@ -15,7 +15,8 @@ type JobRunner=(receipt:string)=>Promise<boolean>;
 type NextDue=()=>Promise<Date|null>;
 
 export function queueEnabled(env:NodeJS.ProcessEnv=process.env):boolean{
-  return env.LEXORA_PROTECTED_PREVIEW?.trim()==="1"&&env.LEXORA_AUTH_MODE?.trim()==="developer"&&
+  return (env.LEXORA_ISOLATED_HOSTED_PROOF?.trim()!=="1"||env.VERCEL_ENV?.trim()==="preview")&&
+    env.LEXORA_PROTECTED_PREVIEW?.trim()==="1"&&env.LEXORA_AUTH_MODE?.trim()==="developer"&&
     env.LEXORA_OCR_QUEUE_ENABLED?.trim()==="1"&&env.LEXORA_STORAGE_MODE?.trim()==="blob"&&
     env.LEXORA_OCR_PROVIDER?.trim()==="remote";
 }
