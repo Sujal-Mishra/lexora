@@ -1,0 +1,8 @@
+# Automated release regression gate
+
+The `Lexora release regression` workflow runs on PRs to dev/main and direct pushes to those branches. It uses read-only checkout permission, a fresh GitHub runner, locked dependencies and disposable synthetic database/service and browser tests. It requires no application secrets or live database or provider credentials.
+
+This is the repeatable **local-equivalent** release gate, not hosted provider proof. The native OCR job builds the existing release engine, verifies both official OCR model digests, and runs bilingual recognition with networking disabled. Real E5 and public-corpus tests may skip where the pinned assets are absent; a skipped test is not a passing acceptance criterion. The actual Blob ingestion suite deliberately requires a dedicated authorized provider store and is not invoked on a credential-free PR runner. Retain the separately measured real-asset results and protected hosted deployment evidence in RELEASE_BASELINE.md. Do not use green CI as permission to enable real uploads or merge/deploy.
+
+Current coverage: API and web production builds, matter analysis and review, authentication policy, private/public retrieval, durable receipt handling against a disposable PostgreSQL service, queue/remote OCR contracts and authenticated archive/drafting/retrieval browser workflows. Run new relevant regression tests within the matching test suite, or add their paths to the workflow explicitly. Test the combined release candidate after dependent PRs are merged into a disposable review branch; the GitHub default branch is not a test environment.
+

@@ -1,0 +1,125 @@
+name: Lexora release regression
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lexora-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  synthetic-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      fixture_db:
+        image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: lexora-ci-fixture-only
+          POSTGRES_DB: lexora_ingestion_fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.13.1'
+          cache: npm
+          cache-dependency-path: |
+            apps/api/package-lock.json
+            apps/web/package-lock.json
+      - name: Install locked workspace dependencies
+        run: |
+          npm ci --prefix apps/api --workspaces=false --no-audit --no-fund
+          npm ci --prefix apps/web --workspaces=false --no-audit --no-fund
+      - name: Build API and web
+        run: |
+          npm run build:api
+          npm run build:web
+      - name: Run isolated synthetic release regression
+        working-directory: apps/api
+        run: |
+          node --test --test-concurrency=1 \
+            tests/manifest.test.mjs tests/case-analysis.synthetic.test.mjs \
+            tests/analysis-runner.synthetic.test.mjs tests/*matter*.integration.test.mjs \
+            tests/public-precedent.integration.test.mjs tests/vercel-queue.contract.test.mjs \
+            tests/remote-ocr.contract.test.mjs tests/retrieval.integration.test.mjs \
+            tests/developer-auth.policy.test.mjs \
+            tests/retrieval-ranking.synthetic.test.mjs \
+            tests/legal-chunker.synthetic.test.mjs tests/retrieval-preflight.test.mjs \
+            tests/e5.synthetic.test.mjs
+      - name: Run durable database receipt regression
+        env:
+          DATABASE_URL: postgresql://postgres:lexora-ci-fixture-only@127.0.0.1:${{ job.services.fixture_db.ports[5432] }}/lexora_ingestion_fixture
+          LEXORA_ISOLATED_INGESTION_TEST: '1'
+        working-directory: apps/api
+        run: |
+          npm run db:migrate
+          node --test tests/job-receipt.integration.test.mjs
+      - name: Install isolated browser test tools
+        shell: bash
+        run: |
+          browser_dir="$RUNNER_TEMP/lexora-browser"
+          npm install --prefix "$browser_dir" --no-save --ignore-scripts playwright-core@1.66.1
+          node "$browser_dir/node_modules/playwright-core/cli.js" install --with-deps chromium
+          echo "LEXORA_BROWSER_DRIVER=$browser_dir/node_modules/playwright-core/index.mjs" >> "$GITHUB_ENV"
+          echo "LEXORA_CHROME_EXECUTABLE=$(node -e 'console.log(require(process.argv[1]).chromium.executablePath())' "$browser_dir/node_modules/playwright-core")" >> "$GITHUB_ENV"
+      - name: Run authenticated browser regressions
+        working-directory: apps/api
+        run: |
+          node --test --test-concurrency=1 \
+            tests/archive.browser.integration.test.mjs \
+            tests/retrieval.browser.integration.test.mjs
+      - name: Run authenticated drafting browser regression
+        env:
+          DATABASE_URL: postgresql://postgres:lexora-ci-fixture-only@127.0.0.1:${{ job.services.fixture_db.ports[5432] }}/lexora_draft_fixture
+          LEXORA_ISOLATED_DRAFT_TEST: '1'
+          LEXORA_STORAGE_MODE: local
+          UPLOADS_DIR: ${{ runner.temp }}/lexora-draft-fixture-uploads
+        working-directory: apps/api
+        run: |
+          docker exec ${{ job.services.fixture_db.id }} createdb -U postgres lexora_draft_fixture
+          mkdir -p "$UPLOADS_DIR"
+          npm run db:migrate
+          node --test tests/drafts.browser.integration.test.mjs
+      - name: Run web lifecycle and navigation regressions
+        working-directory: apps/web
+        run: node --test --test-concurrency=1 tests/upload.lifecycle.test.mjs tests/matter-navigation.browser.test.mjs
+      - name: Scope of evidence
+        run: |
+          echo "This job verifies build, local synthetic DB/service regressions and browser workflows." >> "$GITHUB_STEP_SUMMARY"
+          echo "Pinned E5 and real public corpus tests require separately supplied approved assets; native OCR is verified in the separate local-asset job; optional tests report skips. Hosted Blob, remote OCR, private queues, deployment package limits and production readiness require separate provider proof." >> "$GITHUB_STEP_SUMMARY"
+
+
+  native-ocr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the existing isolated release engine
+        run: docker build -f apps/api/scripts/release.Dockerfile -t lexora-ci-native:local .
+      - name: Fetch and verify exact official OCR model digests
+        run: bash apps/api/scripts/setup-ocr-models.sh
+      - name: Run native bilingual OCR with networking disabled
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/apps/api/.ocr-runtime/tessdata_best:/project/apps/api/.ocr-runtime/tessdata_best:ro" \
+            -e OCR_TESSERACT_BIN=/usr/bin/tesseract \
+            -e OCR_TESSDATA_DIR=/project/apps/api/.ocr-runtime/tessdata_best \
+            lexora-ci-native:local node --test --test-concurrency=1 tests/ocr.synthetic.test.mjs
