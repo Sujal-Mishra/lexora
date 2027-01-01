@@ -1,4 +1,6 @@
 import test from "node:test";
+import { EventEmitter } from "node:events";
+import { createAnalysisDeadline } from "../dist/services/analysisDeadline.js";
 import assert from "node:assert/strict";
 import { createAnalysisRunner, AnalysisUnavailable } from "../dist/services/analysisRunner.js";
 import { analyseMatter, editDistance, oneEditApart } from "../dist/services/caseAnalysis.js";
@@ -38,11 +40,12 @@ test("slow, oversized, failed and excess runs end with an error, and are tried a
   await assert.rejects(second, /database lost/);
   assert.equal((await analyse("two", async () => pair, "conflicts")).length, 1);
 });
-test("a leftover run that failed is replaced for the next reader", async () => {
+test("a shared failure is returned to both readers and a later explicit retry starts a new run", async () => {
   const analyse = createAnalysisRunner();
   let loads = 0; const load = async () => { if (!loads++) throw new AnalysisUnavailable("paused"); return pair; };
   const [first, second] = await Promise.allSettled([analyse("k", load, "conflicts"), analyse("k", load, "conflicts")]);
-  assert.equal(first.status, "rejected"); assert.equal(second.value?.length, 1); assert.equal(loads, 2);
+  assert.equal(first.status, "rejected"); assert.equal(second.status, "rejected"); assert.equal(loads, 1);
+  assert.equal((await analyse("k", load, "conflicts")).length, 1); assert.equal(loads, 2);
 });
 test("dates that lost their spaces are read, codes are not", () => {
   const dates = text => analyseMatter([record("a", text)]).timeline().map(event => event.date);
@@ -55,4 +58,152 @@ test("oneEditApart gives the same answer as the full edit distance", () => {
   let seed = 7; const next = n => (seed = seed * 48271 % 2147483647) % n;
   const word = () => Array.from({ length: next(7) }, () => "0123"[next(4)]).join("");
   for (let i = 0; i < 60_000; i++) { const a = word(), b = word(); assert.equal(oneEditApart(a, b), editDistance(a, b) === 1, a + " " + b); }
+});
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const fakeWorker = (control = {}) => {
+  const worker = new EventEmitter();
+  worker.terminate = () => {
+    if (control.terminate) return control.terminate(worker);
+    queueMicrotask(() => worker.emit("exit", 0));
+    return Promise.resolve(0);
+  };
+  worker.complete = (timeline = [], conflicts = []) => {
+    worker.emit("message", { part: "timeline", value: timeline });
+    worker.emit("message", { part: "conflicts", value: conflicts });
+  };
+  return worker;
+};
+const quickWorker = () => {
+  const worker = fakeWorker();
+  setImmediate(() => worker.complete());
+  return worker;
+};
+const caller = (controller, ms = 5000) => ({ signal: controller.signal, deadline: performance.now() + ms });
+
+test("the deadline starts before loading; a hung load is rejected and cannot start late work or poison the next run", async () => {
+  let workers = 0;
+  const analyse = createAnalysisRunner({ running: 1, waiting: 1, timeoutMs: 120, workerFactory: () => { workers++; return quickWorker(); } });
+  const held = deferred(), entered = deferred();
+  const expired = analyse("old", signal => { entered.resolve(signal); return held.promise; }, "conflicts");
+  const signal = await entered.promise;
+  await assert.rejects(expired, AnalysisUnavailable);
+  assert.equal(signal.aborted, true);
+  held.resolve(pair);
+  await tick();
+  assert.equal(workers, 0);
+  await analyse("old", async () => pair, "conflicts");
+  assert.equal(workers, 1);
+});
+
+test("aborted queue tickets are removed; cancelled work is never loaded and followers can be admitted", async () => {
+  const analyse = createAnalysisRunner({ running: 1, waiting: 1, workerFactory: quickWorker });
+  const held = deferred(), entered = deferred();
+  const first = analyse("first", async () => { entered.resolve(); return held.promise; }, "timeline");
+  await entered.promise;
+  const controller = new AbortController();
+  let expiredLoaded = false;
+  const expired = analyse("queued", async () => { expiredLoaded = true; return pair; }, "conflicts", caller(controller));
+  await assert.rejects(analyse("overflow", async () => pair, "conflicts"), AnalysisUnavailable);
+  controller.abort();
+  await assert.rejects(expired, AnalysisUnavailable);
+  const follower = analyse("follower", async () => pair, "conflicts");
+  held.resolve(pair);
+  await Promise.all([first, follower]);
+  assert.equal(expiredLoaded, false);
+});
+
+test("the original queue deadline expires instead of starting a fresh worker timer at dispatch", async () => {
+  const analyse = createAnalysisRunner({ running: 1, waiting: 1, workerFactory: quickWorker });
+  const held = deferred(), entered = deferred();
+  const first = analyse("first", async () => { entered.resolve(); return held.promise; }, "timeline");
+  await entered.promise;
+  let loads = 0;
+  await assert.rejects(analyse("expired", async () => { loads++; return pair; }, "timeline", caller(new AbortController(), 40)), AnalysisUnavailable);
+  held.resolve(pair);
+  await first;
+  assert.equal(loads, 0);
+});
+
+test("a partial timeline followed by timeout or worker failure is never published or cached", async () => {
+  let created = deferred(), calls = 0;
+  const analyse = createAnalysisRunner({ workerFactory: () => { const worker = fakeWorker(); calls++; created.resolve(worker); return worker; } });
+  const controller = new AbortController();
+  const a = analyse("same", async () => pair, "timeline", caller(controller));
+  const b = analyse("same", async () => pair, "conflicts", caller(controller));
+  const first = await created.promise;
+  first.emit("message", { part: "timeline", value: [{ date: "old" }] });
+  controller.abort();
+  await Promise.all([assert.rejects(a, AnalysisUnavailable), assert.rejects(b, AnalysisUnavailable)]);
+  created = deferred();
+  const retry = analyse("same", async () => pair, "timeline");
+  const second = await created.promise;
+  second.emit("message", { part: "timeline", value: [{ date: "wrong" }] });
+  second.emit("error", new Error("worker crashed"));
+  await assert.rejects(retry, AnalysisUnavailable);
+  created = deferred();
+  const final = analyse("same", async () => pair, "timeline");
+  (await created.promise).complete([{ date: "fresh" }]);
+  assert.deepEqual(await final, [{ date: "fresh" }]);
+  assert.equal(calls, 3);
+});
+
+test("complete messages do not publish before worker exit; capacity is fenced until actual exit", async () => {
+  const created = deferred();
+  let calls = 0;
+  const stalled = fakeWorker({ terminate: () => Promise.reject(new Error("termination failed")) });
+  const analyse = createAnalysisRunner({ running: 1, waiting: 0, workerFactory: () => {
+    calls++;
+    if (calls === 1) { created.resolve(stalled); return stalled; }
+    return quickWorker();
+  } });
+  const controller = new AbortController();
+  const pending = analyse("k", async () => pair, "timeline", caller(controller));
+  await created.promise;
+  stalled.complete([{ date: "stale" }]);
+  await tick();
+  controller.abort();
+  await assert.rejects(pending, AnalysisUnavailable);
+  await assert.rejects(analyse("other", async () => pair, "timeline"), AnalysisUnavailable);
+  stalled.emit("exit", 1);
+  await tick();
+  assert.deepEqual(await analyse("k", async () => pair, "timeline"), []);
+  assert.equal(calls, 2);
+});
+
+test("cancellation of one shared reader does not cancel the remaining current reader", async () => {
+  const created = deferred(), controller = new AbortController();
+  let loads = 0;
+  const analyse = createAnalysisRunner({ workerFactory: () => { const w = fakeWorker(); created.resolve(w); return w; } });
+  const load = async () => { loads++; return pair; };
+  const a = analyse("k", load, "timeline", caller(controller));
+  const b = analyse("k", load, "conflicts");
+  const worker = await created.promise;
+  controller.abort();
+  await assert.rejects(a, AnalysisUnavailable);
+  worker.complete([{ date: "new" }], []);
+  assert.deepEqual(await b, []);
+  assert.deepEqual(await analyse("k", load, "timeline"), [{ date: "new" }]);
+  assert.equal(loads, 1);
+});
+
+test("authenticated request admission has a bounded queue before evidence loading", async () => {
+  const deadline = createAnalysisDeadline({ running: 1, waiting: 1, timeoutMs: 5000 });
+  const held = deferred(), started = deferred(), cancelled = new AbortController();
+  const first = deadline(undefined, async () => { started.resolve(); return held.promise; });
+  await started.promise;
+  let secondStarted = false;
+  const second = deadline(cancelled.signal, async () => { secondStarted = true; });
+  await assert.rejects(deadline(undefined, async () => {}), AnalysisUnavailable);
+  cancelled.abort();
+  await assert.rejects(second, AnalysisUnavailable);
+  const follower = deadline(undefined, async () => "ok");
+  held.resolve("first");
+  assert.deepEqual(await Promise.all([first, follower]), ["first", "ok"]);
+  assert.equal(secondStarted, false);
 });
