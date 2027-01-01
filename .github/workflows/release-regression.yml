@@ -62,6 +62,14 @@ jobs:
             tests/retrieval-ranking.synthetic.test.mjs \
             tests/legal-chunker.synthetic.test.mjs tests/retrieval-preflight.test.mjs \
             tests/e5.synthetic.test.mjs
+      - name: Verify matter snapshot races on real PostgreSQL when the integrity suite is present
+        working-directory: apps/api
+        run: |
+          if test -f tests/matter-integrity.integration.test.mjs; then
+            LEXORA_TEST_MATTER_REAL_PG=1 node --test tests/matter-integrity.integration.test.mjs
+          else
+            echo "Matter integrity suite not yet present on this candidate."
+          fi
       - name: Run durable database receipt regression
         env:
           DATABASE_URL: postgresql://postgres:lexora-ci-fixture-only@127.0.0.1:${{ job.services.fixture_db.ports[5432] }}/lexora_ingestion_fixture
