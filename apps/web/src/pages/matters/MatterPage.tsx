@@ -90,21 +90,31 @@ function ConflictCard({ conflict, canReview, onReview }: { conflict: Conflict; c
 function ConflictsView({ matterId }: { matterId: string }) {
   const { user } = useAuth();
   const { value, setValue, failed, retry } = useAnalysis<Conflicts>(useCallback(signal => mattersApi.conflicts(matterId, signal), [matterId]));
-  const [saveFailed, setSaveFailed] = useState<"stale" | "failed" | null>(null);
+  const [saveFailed, setSaveFailed] = useState<"stale" | "unknown" | "failed" | null>(null);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [showDismissed, setShowDismissed] = useState(false);
   if (!value) return <Loading failed={failed} retry={retry}/>;
   async function review(id: string, state: Review, revision: string) {
+    if (savingRef.current || saveFailed === "stale" || saveFailed === "unknown") return;
+    savingRef.current = true;
+    setSaving(true);
     setSaveFailed(null);
     try {
       await mattersApi.review(matterId, id, state, revision);
       setValue(current => current && { ...current, conflicts: current.conflicts.map(item => item.id === id ? { ...item, review: state } : item) });
-    } catch (error) { setSaveFailed(error instanceof ApiError && [404, 409].includes(error.status) ? "stale" : "failed"); }
+    } catch (error) {
+      if (error instanceof ApiError && [404, 409].includes(error.status)) setSaveFailed("stale");
+      else if (error instanceof ApiError && [400, 401, 403, 413].includes(error.status)) setSaveFailed("failed");
+      else setSaveFailed("unknown"); // transport failure or server timeout: COMMIT may have succeeded
+    } finally { savingRef.current = false; setSaving(false); }
   }
   const active = value.conflicts.filter(item => item.review !== "dismissed"), dismissed = value.conflicts.filter(item => item.review === "dismissed");
-  const card = (conflict: Conflict) => <ConflictCard key={conflict.id} conflict={conflict} canReview={user?.role !== "staff" && saveFailed !== "stale"} onReview={state => { void review(conflict.id, state, value.revision); }}/>;
+  const card = (conflict: Conflict) => <ConflictCard key={conflict.id} conflict={conflict} canReview={user?.role !== "staff" && !saving && saveFailed !== "stale" && saveFailed !== "unknown"} onReview={state => { void review(conflict.id, state, value.revision); }}/>;
   return <section className="space-y-4" aria-label="Inconsistencies">
     <Unread waiting={value.waiting} failed={value.failed} unreadPages={value.unreadPages}/>
     {saveFailed === "failed" && <p className="lx-error-inline" role="alert">Your decision was not saved. Try again.</p>}
+    {saveFailed === "unknown" && <div role="alert" className="lx-error-inline"><p>Could not confirm your decision. Refresh findings before trying again.</p><button className="lx-button" onClick={() => { setSaveFailed(null); retry(); }}>Refresh findings</button></div>}
     {saveFailed === "stale" && <div role="alert" className="lx-error-inline"><p>The finding is no longer current. Your decision was not saved.</p><button className="lx-button" onClick={() => { setSaveFailed(null); retry(); }}>Refresh findings</button></div>}
     {active.length > 0 && <p className="lx-meta" role="status">{plural(active.length, "possible conflict")} across {plural(value.analysed, "document")}</p>}
     {active.map(card)}

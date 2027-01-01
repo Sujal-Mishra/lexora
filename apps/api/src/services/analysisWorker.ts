@@ -4,6 +4,6 @@ import type { FactDocument } from "./caseFacts.js";
 
 // Pure computation on text handed over by analysisRunner.ts: no database, files or network.
 const analysis = analyseMatter(workerData as FactDocument[]);
-// The timeline is ready first, so it is not held back by the slower comparison.
+// Emit the two views; the runner publishes neither until both arrive and this worker exits.
 parentPort!.postMessage({ part: "timeline", value: analysis.timeline() });
 parentPort!.postMessage({ part: "conflicts", value: analysis.conflicts() });

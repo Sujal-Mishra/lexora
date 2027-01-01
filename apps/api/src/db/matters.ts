@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { UNREAD_PAGE } from "../services/ocrService.js";
 import { and, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { database } from "./index.js";
+import { database, withAnalysisRead, withAnalysisConnection } from "./index.js";
+import { checkDeadline } from "../services/analysisDeadline.js";
 import { documentExtractions, documents, matterConflictReviews, matterDocuments, matters, users } from "./schema.js";
 import type { FactDocument } from "../services/caseFacts.js";
 
@@ -94,12 +95,12 @@ async function evidenceSnapshot(db: ReadDatabase, tenantId: string, id: string) 
 /** Metadata and its lazy loader always describe the same evidence version.
  * No database transaction is held open while waiting for a worker or cache hit.
  */
-export async function matterEvidence(tenantId: string, id: string, _signal?: AbortSignal): Promise<{ key: string; analysed: number; waiting: number; failed: number; unreadPages: number; load: (signal?: AbortSignal) => Promise<FactDocument[]> } | undefined> {
-  const snapshot = await evidenceSnapshot(database(), tenantId, id);
+export async function matterEvidence(tenantId: string, id: string, signal?: AbortSignal): Promise<{ key: string; analysed: number; waiting: number; failed: number; unreadPages: number; load: (signal?: AbortSignal) => Promise<FactDocument[]> } | undefined> {
+  const snapshot = await withAnalysisRead(signal, db => evidenceSnapshot(db, tenantId, id));
   if (!snapshot) return undefined;
   const { size, ...counts } = snapshot;
   if (size > MAX_MATTER_TEXT) throw new MatterTooLarge();
-  return { ...counts, load: (_signal?: AbortSignal) => database().transaction(async tx => {
+  return { ...counts, load: (loadSignal?: AbortSignal) => withAnalysisRead(loadSignal, db => db.transaction(async tx => {
     // Revalidate after acquiring worker admission, then load the pages in
     // the same repeatable-read snapshot as the size/key check. Reject rather
     // than putting a different revision into an old analysis-cache entry.
@@ -109,12 +110,14 @@ export async function matterEvidence(tenantId: string, id: string, _signal?: Abo
     return tx.select({ id: documents.id, title: documents.title, pages: documentExtractions.pageResults })
       .from(matterDocuments).innerJoin(documents, liveDocument).innerJoin(documentExtractions, extraction)
       .where(readable(tenantId, id)).orderBy(matterDocuments.addedAt, documents.id);
-  }, { isolationLevel: "repeatable read", accessMode: "read only" }) };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" })) };
 }
 
-export async function conflictReviews(tenantId: string, id: string) {
-  const rows = await database().select({ key: matterConflictReviews.conflictKey, state: matterConflictReviews.state }).from(matterConflictReviews).where(and(eq(matterConflictReviews.tenantId, tenantId), eq(matterConflictReviews.matterId, id)));
-  return new Map(rows.map(row => [row.key, row.state]));
+export async function conflictReviews(tenantId: string, id: string, signal?: AbortSignal) {
+  return withAnalysisRead(signal, async db => {
+    const rows = await db.select({ key: matterConflictReviews.conflictKey, state: matterConflictReviews.state }).from(matterConflictReviews).where(and(eq(matterConflictReviews.tenantId, tenantId), eq(matterConflictReviews.matterId, id)));
+    return new Map(rows.map(row => [row.key, row.state]));
+  });
 }
 
 /** Route passes a finding id verified against the analysed evidence key.
@@ -122,8 +125,8 @@ export async function conflictReviews(tenantId: string, id: string) {
  * concurrent membership edits, document updates and extraction writes
  * cannot slip between the final check and the mutation.
  */
-export async function reviewConflict(tenantId: string, id: string, conflictKey: string, reviewedBy: string, state: "confirmed" | "dismissed" | "open", evidenceKey: string): Promise<"reviewed" | "missing" | "stale" | "forbidden"> {
-  return database().transaction(async tx => {
+export async function reviewConflict(tenantId: string, id: string, conflictKey: string, reviewedBy: string, state: "confirmed" | "dismissed" | "open", evidenceKey: string, signal?: AbortSignal): Promise<"reviewed" | "missing" | "stale" | "forbidden"> {
+  return withAnalysisConnection(signal, (db, scope) => db.transaction(async tx => {
     const [matter] = await tx.select({ id: matters.id }).from(matters).where(owned(tenantId, id)).for("update");
     if (!matter) return "missing";
     const [reviewer] = await tx.select({ role: users.role }).from(users).where(and(eq(users.id, reviewedBy), eq(users.tenantId, tenantId))).for("share");
@@ -147,8 +150,10 @@ export async function reviewConflict(tenantId: string, id: string, conflictKey: 
     }
     const current = await evidenceSnapshot(tx, tenantId, id);
     if (!current || current.key !== evidenceKey || current.size > MAX_MATTER_TEXT) return "stale";
+    checkDeadline(scope);
     if (state === "open") await tx.delete(matterConflictReviews).where(and(eq(matterConflictReviews.tenantId, tenantId), eq(matterConflictReviews.matterId, id), eq(matterConflictReviews.conflictKey, conflictKey)));
     else await tx.insert(matterConflictReviews).values({ tenantId, matterId: id, conflictKey, state, reviewedBy }).onConflictDoUpdate({ target: [matterConflictReviews.matterId, matterConflictReviews.conflictKey], set: { state, reviewedBy, reviewedAt: new Date() } });
+    checkDeadline(scope);
     return "reviewed";
-  });
+  }));
 }
