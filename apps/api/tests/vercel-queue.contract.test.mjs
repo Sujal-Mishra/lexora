@@ -119,12 +119,13 @@ test("hosted configuration keeps the indexer private and triggered by its own to
  assert.equal(config.functions["api/ocr-queue.ts"].experimentalTriggers[0].topic,OCR_QUEUE_TOPIC);
  for(const fn of Object.values(config.functions)){
    assert.ok(fn.excludeFiles.includes(".ocr-runtime/**"));
-   assert.ok(fn.excludeFiles.includes("*fp32*"));
+   assert.ok(fn.excludeFiles.includes(".e5-assets/**"));
  }
  for(const key of ["api/index.ts","api/search-queue.ts"]){
-   assert.ok(config.functions[key].includeFiles.includes("model-uint8.onnx"));
-   assert.ok(config.functions[key].includeFiles.includes("tokenizer.json"));
+   assert.ok(!config.functions[key].includeFiles.includes("model-uint8.onnx"));
+   assert.ok(!config.functions[key].includeFiles.includes("tokenizer.json"));
  }
+ assert.ok(config.functions["api/index.ts"].excludeFiles.includes("pdfjs-dist/**/*.map"));
  for(const fn of Object.values(config.functions))for(const key of ["includeFiles","excludeFiles"])assert.ok((fn[key]??"").length<=256);
 });
 test("only the approved model can be uploaded or placed in a build",async()=>{

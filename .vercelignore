@@ -12,3 +12,5 @@
 apps/mobile
 **/.ocr-runtime
 **/*.exe
+
+**/.e5-assets
