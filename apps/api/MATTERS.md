@@ -82,8 +82,7 @@ socket close retains its statement timeout as a fallback. This is per-process
 backpressure, not a distributed rate limiter.
 
 Matching in-flight evidence requests share the same worker and original run
-deadline. A departing reader does not abort another active reader, and no work
-continues once all readers leave (a cancelled DB operation drains or terminates
+deadline. A departing reader does not abort another active reader, and no new work is started once all readers leave (a cancelled DB operation drains or terminates
 its connection). A partial timeline is not a successful response: both views
 must complete and the worker must exit within budget before either is cached.
 Cancelled and failed work is never cached. The next explicit caller may retry
@@ -93,7 +92,7 @@ rather than claiming free capacity. A supervisor must restart a process whose
 worker cannot be stopped; no JavaScript timer can preempt synchronous native
 code or a stalled host. Cache holds at most 20 completed results per process.
 
-Conflict mutations retain their evidence-version lock and check the remaining budget before and after the guarded write. A blocked write rolls back; a lost connection during COMMIT has an inherently uncertain outcome, so the 503 tells counsel to refresh the review before retrying the idempotent PUT, never claims the write did not happen.
+Conflict mutations retain their evidence-version lock and check the remaining budget before and after the guarded write. A blocked write rolls back; a lost connection during COMMIT has an inherently uncertain outcome, so the 503 tells counsel to refresh the review before retrying the idempotent PUT, never claims the write did not happen. The browser disables review actions and refreshes server evidence before permitting another attempt, including network failures.
 
 Verification (locked dependencies and disposable synthetic records):
 

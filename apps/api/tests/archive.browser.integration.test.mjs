@@ -153,6 +153,28 @@ test("archive volumes exercise authenticated Lexora backend and tenant isolation
     assert.equal((await pool.query("select state from matter_conflict_reviews where matter_id=$1",[matterId])).rows[0].state,"confirmed");
     await page.getByRole("button",{name:"Reopen",exact:true}).click();
     await page.getByRole("button",{name:"Not a conflict",exact:true}).waitFor();
+    // The API really commits; the browser receives a synthetic lost-response
+    // 503, as can happen near a COMMIT deadline. Never claim it was not saved.
+    const reviewPattern = "**/api/matters/" + matterId + "/conflicts/*";
+    const ambiguousCommit = async route => {
+      assert.equal(route.request().method(), "PUT");
+      const response = await route.fetch();
+      assert.equal(response.status(), 204);
+      await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "The matter took too long to read. Refresh the review and try again in a minute." }) });
+    };
+    await page.route(reviewPattern, ambiguousCommit);
+    await page.getByRole("button",{name:"Real conflict",exact:true}).click();
+    await page.getByText("Could not confirm your decision. Refresh findings before trying again.",{exact:true}).waitFor();
+    await page.unroute(reviewPattern, ambiguousCommit);
+    assert.equal(await page.getByRole("button",{name:"Real conflict",exact:true}).count(),0);
+    assert.equal(await page.getByRole("button",{name:"Not a conflict",exact:true}).count(),0);
+    assert.equal((await pool.query("select state from matter_conflict_reviews where matter_id=$1",[matterId])).rows[0].state,"confirmed");
+    await page.getByRole("button",{name:"Refresh findings",exact:true}).click();
+    await page.getByRole("button",{name:"Reopen",exact:true}).waitFor();
+    await page.getByRole("button",{name:"Reopen",exact:true}).click();
+    await page.getByRole("button",{name:"Not a conflict",exact:true}).waitFor();
+    logPhase("ambiguous response refreshed actual committed review before retry");
+
     await pool.query("update document_extractions set page_results=$2::jsonb where document_id=$1",[reviewDocs[1],conflictPages("12.03.2023")]);
     const rejectedReview = page.waitForResponse(response => response.request().method()==="PUT" && response.url().includes("/conflicts/"));
     await page.getByRole("button",{name:"Not a conflict",exact:true}).click();
