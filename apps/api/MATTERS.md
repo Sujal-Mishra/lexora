@@ -40,7 +40,7 @@ Run locally with `npm run dev` and `npm run worker:local`. Test with `npm run te
 
 ## Running the analysis
 
-Analysis runs in a worker thread (`analysisRunner.ts`), so a large matter does not hold up other requests. One run produces both views; results stay in memory, up to 20 matters per server, under a key that changes when a document is added, removed, renamed or read again. Nothing is written to the database. At most two matters run at once and 20 wait; each run has 120 seconds and 1 GB.
+Analysis runs in a worker thread (`analysisRunner.ts`), so a large matter does not hold up other requests. One run produces both views; results stay in memory, up to 20 matters per server, under a key that changes when a document is added, removed, renamed or read again. Nothing is written to the database. At most two worker analyses run at once and 20 wait; each worker has a 1 GB heap limit. See the end-to-end budget and admission below.
 
 A matter holding more than 40 million characters of extracted text is refused with a message (413) before it is loaded. On an Apple M4, a synthetic matter of that size took about 17 seconds. Hosted speed has not been measured.
 
@@ -57,3 +57,53 @@ Regression checks:
 - node --test apps/api/tests/matter-integrity.integration.test.mjs
 - for real PostgreSQL MVCC and lock interleavings, set LEXORA_TEST_MATTER_REAL_PG=1 and rerun the test; it provisions a fresh loopback-only pgvector/PG17 container and removes only that container.
 - archive.browser.integration.test.mjs covers a stale conflict card and its explicit refresh workflow with the real Hono API and browser.
+
+## Analysis deadlines and overload
+
+Authenticated timeline/conflict reads and review updates share a monotonic end-to-end budget starting
+at analysis admission, before reading matter metadata. The default is 120,000 ms;
+`LEXORA_MATTER_ANALYSIS_TIMEOUT_MS` may specify an integer from 1 through 120,000
+where a shorter host/request budget is needed. The budget covers admission wait,
+metadata and extraction loading, the worker queue, computation, cleanup and the
+conflict-review read and final guarded review transaction. An unusable current result is a retryable 503 (+ Retry-After:
+60); oversized matters still receive 413. Normal authentication runs before the
+analysis gate, as do unrelated routes.
+
+There are eight admitted authenticated requests and twenty waiting per process;
+matter DB reads are separately limited to four active and twenty waiting against
+the existing ten-connection pool; CPU analysis remains two active and twenty
+waiting. Each DB phase also has a maximum 30-second budget, further shortened to
+the remaining parent deadline. The borrowed connection gets a PostgreSQL server
+statement timeout; completed reads reset it before returning to the pool. A
+timed-out/disconnected request destroys the borrowed connection, and a cancelled
+pool acquisition retains its bounded slot until it resolves/rejects; a late
+connection is destroyed immediately. A DB server that has not yet detected a
+socket close retains its statement timeout as a fallback. This is per-process
+backpressure, not a distributed rate limiter.
+
+Matching in-flight evidence requests share the same worker and original run
+deadline. A departing reader does not abort another active reader, and no work
+continues once all readers leave (a cancelled DB operation drains or terminates
+its connection). A partial timeline is not a successful response: both views
+must complete and the worker must exit within budget before either is cached.
+Cancelled and failed work is never cached. The next explicit caller may retry
+without a silent second run extending the original request. Worker termination
+starts on every path; if a native worker fails to exit, that slot remains fenced
+rather than claiming free capacity. A supervisor must restart a process whose
+worker cannot be stopped; no JavaScript timer can preempt synchronous native
+code or a stalled host. Cache holds at most 20 completed results per process.
+
+Conflict mutations retain their evidence-version lock and check the remaining budget before and after the guarded write. A blocked write rolls back; a lost connection during COMMIT has an inherently uncertain outcome, so the 503 tells counsel to refresh the review before retrying the idempotent PUT, never claims the write did not happen.
+
+Verification (locked dependencies and disposable synthetic records):
+
+- `npm --prefix apps/api run test:matters` ΓÇö existing matter, case analysis and
+  runner regressions plus deterministic admission, deadline, partial-result,
+  worker-exit/cleanup and coalesced-reader cancellation tests.
+- `npm --prefix apps/api run test:matter-deadline` ΓÇö creates a fresh pinned
+  PostgreSQL/pgvector Docker container on an ephemeral loopback port, a real
+  Hono HTTP server, and seeded synthetic records. Forces a blocked metadata
+  read with a PostgreSQL lock, exercises HTTP timeout and actual client
+  disconnect, confirms the server no longer has blocked queries before unlocking,
+  checks health during the blockage and retries successfully. It also blocks a revision-verified review write, confirms no late row was committed, then retries the valid review. No supplied database
+  URL, live document, external OCR or paid service is used. Docker required.
