@@ -53,7 +53,7 @@ jobs:
       - name: Validate and apply native pruning to the Linux CI fixture
         working-directory: apps/api
         run: |
-          node --test tests/hosted-native-prune.test.mjs
+          node --test tests/hosted-native-prune.test.mjs tests/hosted-model-cache.test.mjs
           VERCEL=1 node dist/pruneHostedNative.js
           node --input-type=module -e 'await import("onnxruntime-node"); await import("tokenizers"); await import("@napi-rs/canvas")'
       - name: Run isolated synthetic release regression

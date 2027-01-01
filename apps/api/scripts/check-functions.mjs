@@ -1,12 +1,9 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { resolve, join } from "node:path";
-import { createHash } from "node:crypto";
-import { E5_QUANTIZED_SHA256, E5_TOKENIZER_SHA256 } from "../dist/services/embeddingService.js";
 
 // Run from apps/api against local Vercel Build Output, or use --trace for a Linux estimate.
 const budget=250_000_000;
 const config=JSON.parse(await readFile(process.argv[2]==="--trace" && process.argv[3] || "../../vercel.json","utf8"));
-const models=new Map([["model-uint8.onnx",E5_QUANTIZED_SHA256],["tokenizer.json",E5_TOKENIZER_SHA256]]);
 const trace=process.argv[2]==="--trace";
 const root=resolve("../..");
 async function walk(dir,prefix=""){
@@ -45,11 +42,8 @@ for(const [handler,options] of Object.entries(config.functions)){
     "skia.linux-x64-gnu.node"]:["tokenizers.linux-x64-gnu.node","onnxruntime_binding.node","libonnxruntime.so.1"];
   if(!trace)required.push(".vc-config.json");
   for(const name of required)if(!files.some(file=>file===name||file.endsWith("/"+name)))throw Error(handler+" missing "+name);
-  if(!ocr)for(const [name,expected] of models){
-    const path="apps/api/.e5-assets/"+name;
-    if(!files.includes(path)||createHash("sha256").update(await readFile(join(dir,path))).digest("hex")!==expected)
-      throw Error(handler+" missing or altered "+name);
-  }
+  if(files.some(name=>name.includes(".e5-assets/")||name.endsWith("/model-uint8.onnx")||name.endsWith("/model-fp32.onnx")))
+    throw Error(handler+" includes an unexpected hosted model payload");
   console.log(JSON.stringify({handler,trace,files:files.length,bytes,budget}));
   if(bytes>budget)throw Error(handler+" exceeds local uncompressed budget");
 }
