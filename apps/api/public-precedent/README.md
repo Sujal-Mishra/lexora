@@ -6,9 +6,12 @@
 >
 > 1. Create an empty database with pgvector available, for example `createdb lexora_precedents`.
 > 2. Download `metadata/parquet/year=<year>/metadata.parquet` from the dataset as `<year>.parquet`.
-> 3. `python scripts/precedent-manifest.py --metadata-dir <dir> --years 2023 2024 2025 --per-year 250 --output manifest.json`
-> 4. `npm run precedents:ingest -- --manifest manifest.json --pdf-dir <dir>`. It can be stopped and rerun.
+> 3. Generate a non-ingestible candidate list: `python scripts/precedent-manifest.py --metadata-dir <dir> --years 2023 2024 2025 --per-year 250 --candidates-only --output candidates.json`.
+> 4. A trusted reviewer checks source identity (citation, title, path, edition and licence), allowable content, and exact PDF bytes against the reviewed source. Keep only approved rows, adding expectedSha256 (64 lowercase hexadecimal characters) to each. Do not blindly derive the expected hash from the same download the importer will trust. Save this reviewed artifact as approved.json and protect it against unauthorized edits.
+> 5. Generate the ingestible manifest using the same candidate flags and --reviewed approved.json instead of --candidates-only, with --output manifest.json. The selected metadata must exactly match the reviewed artifact.
+> 6. `npm run precedents:ingest -- --manifest manifest.json --pdf-dir <dir>`. It can be stopped and rerun.
 >
+> A missing or invalid expected digest rejects the manifest. A mismatched cached or downloaded PDF is rejected before decoding, embedding or database writes; the batch exits nonzero and reports an integrityRejected count. The original cache is retained for review; no automatic refetch or digest update. Earlier successfully reviewed entries can remain indexed. This is an operator-reviewed manifest, not cryptographic publisher attestation. Review existing active editions derived from older unverified imports before release. The ingestion gate does not retroactively certify existing rows.
 > The manifest is a repeatable sample, not a relevance selection. Only the court's own text is indexed. Judgments whose
 > starting line cannot be found are skipped, because headnotes would otherwise be mistaken for the judgment.
 
@@ -35,8 +38,12 @@ POST `/lookup` requires country and citation or docket identifier. Exact neutral
 ## Run the isolated proof
 
 1. Download only the fixed five object paths and single 2024 metadata partition shown in the selector script from the AWS Registry's published S3 endpoint, unauthenticated HTTPS. The script requires pinned bytes and refuses mismatches. Do not perform generic listing/sync, signed AWS access, CAPTCHA crawling or bulk archival.
-2. Install Python `duckdb==1.4.3` in a separate venv and use local Poppler `pdfinfo` and `pdftotext`. Run `python apps/api/scripts/select-public-precedent.py --metadata /path/metadata-2024.parquet --pdf-directory /path/pdfs --output /path/public-sample.json`. Manifest is a local derived artifact (not committed).
+2. Install Python `duckdb==1.4.3` in a separate venv and use local Poppler `pdfinfo` and `pdftotext`. Run `python apps/api/scripts/select-public-precedent.py --metadata /path/metadata-2024.parquet --pdf-directory /path/pdfs --output /path/public-sample.json`. Manifest is a local derived artifact (not committed). To emit the importer format from the same five pinned and reviewed sources, add --ingestion-output /path/reviewed-import.json to the selector invocation. It does not change the selected-excerpt evaluator format.
 3. In `apps/api`, install exact existing lock dependencies with `ONNXRUNTIME_NODE_INSTALL=skip npm ci --workspaces=false`. Run `npm run test:public-precedent` (synthetic cross-country SQL; actual proof skipped by default). Run actual approved public sample with `LEXORA_TEST_PUBLIC_REAL=1 LEXORA_PUBLIC_SAMPLE_MANIFEST=/absolute/public-sample.json E5_ASSETS_DIR=/absolute/verified/e5-assets npm run test:public-precedent`. No production DATABASE_URL, network model call or credentials.
+
+## Regression checks
+
+Run `npm --prefix apps/api run build` then `node --test apps/api/tests/manifest.test.mjs` at the repository root. The importer integration uses only generated synthetic PDFs and an isolated in-memory corpus; it verifies that a mismatched download is not cached and a mismatched cached copy cannot replace an active edition. Run `python -B apps/api/tests/precedent_manifest_test.py` for the manifest review gate and, when DuckDB 1.4.3 is installed, the synthetic Parquet CLI test.
 
 ## Verified bounded proof
 
