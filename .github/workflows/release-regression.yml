@@ -70,6 +70,17 @@ jobs:
           else
             echo "Matter integrity suite not yet present on this candidate."
           fi
+      - name: Verify preview origin and source-manifest gates on their candidate
+        working-directory: apps/api
+        run: |
+          if test -f tests/hosted-preview-origin.test.mjs; then
+            node --test tests/hosted-preview-origin.test.mjs
+          fi
+          if test -f tests/precedent_manifest_test.py; then
+            python3 -m venv "$RUNNER_TEMP/lexora-manifest-python"
+            "$RUNNER_TEMP/lexora-manifest-python/bin/python" -m pip install --disable-pip-version-check duckdb==1.4.3
+            "$RUNNER_TEMP/lexora-manifest-python/bin/python" -B tests/precedent_manifest_test.py
+          fi
       - name: Run durable database receipt regression
         env:
           DATABASE_URL: postgresql://postgres:lexora-ci-fixture-only@127.0.0.1:${{ job.services.fixture_db.ports[5432] }}/lexora_ingestion_fixture
