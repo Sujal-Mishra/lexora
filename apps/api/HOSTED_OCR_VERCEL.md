@@ -54,7 +54,9 @@ Reading a document queues it in `retrieval_indexes` within the same transaction.
 
 ### Size and limits
 
-`excludeFiles` in `vercel.json` drops native libraries for other systems and the embedded test database. Traced locally on macOS, code plus the 135 MB model is about 215 MB for the API and 190 MB for the indexer; the Linux canvas package may differ slightly. The standard limit is 250 MB.
+`excludeFiles` in `vercel.json` drops native libraries for other systems and the embedded test database. Traced locally on macOS, code plus the 135 MB model is about 215 MB for the API and 190 MB for the indexer; the Linux canvas package may differ slightly. Lexora’s conservative uncompressed release budget is 250 MB.
+
+A real isolated January 2 preview reported 373.06 MB for the API and 354.68 MB for search despite the smaller local estimates, so the estimate alone is not a release gate. The hosted build now explicitly prunes the foreign-platform native binaries from the pinned ONNX Runtime and tokenizer packages before file tracing. The exact Linux x64 glibc CPU binaries, canvas, model and tokenizer are retained. The pruner fails closed if the runtime architecture, pinned versions, selected binaries or foreign layouts differ. It never runs during ordinary local installation/build. CI applies the same pruner before the Linux synthetic release suite. Check the actual provider function sizes again after deploying the candidate; a local trace is not proof.
 
 Checked locally: contract tests, a disposable PostgreSQL database, the real model, and an in-memory queue with duplicate deliveries. **Not** checked: a real Vercel build, its actual size, speed and memory there, the Linux binaries, live queue delivery, or Neon. Prove these on the protected preview with synthetic files first.
 
