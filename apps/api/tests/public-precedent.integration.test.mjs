@@ -34,6 +34,19 @@ test("separate public schema, country/gate filters, revisions and takedown",{tim
     const paraphrase=await db.search({country:"IN",query:"dishonoured banker instrument",mode:"hybrid"},fixture);
     assert.ok(paraphrase.results.length);assert.equal(paraphrase.mode,"hybrid");assert.equal(paraphrase.meaningOnly,true);
     assert.equal((await db.search({country:"IN",query:"cheque",mode:"hybrid"},fixture)).meaningOnly,false);
+    // Meaning is not a lexical search; a semantic candidate with no returned
+    // lexical or exact evidence still needs a no-word-match warning.
+    const unrelated=await db.search({country:"IN",query:"zzqxv",mode:"semantic"},fixture);
+    assert.ok(unrelated.results.length);
+    assert.equal(unrelated.meaningOnly,true);
+    assert.equal((await db.search({country:"IN",query:"cheque",mode:"semantic"},fixture)).meaningOnly,false);
+    assert.equal((await db.search({country:"IN",query:"2024 INSC 1",mode:"semantic"},fixture)).meaningOnly,false);
+    assert.equal((await db.search({country:"IN",query:"zzqxv",mode:"semantic",year:2023},fixture)).meaningOnly,false);
+    // A Hindi question against English source passages must preserve the
+    // intentional cross-language caveat, not imply lexical overlap is required.
+    const hindiToEnglish=await db.search({country:"IN",query:"\u0915\u093e\u0928\u0942\u0928",mode:"semantic",language:"en"},fixture);
+    assert.ok(hindiToEnglish.results.length);
+    assert.equal(hindiToEnglish.meaningOnly,false);
     assert.equal((await db.search({country:"IN",query:"dishonoured banker instrument",mode:"lexical"},fixture)).results.length,0);
     const exact=await db.lookup("IN","2024INSC1");assert.equal(exact.records.length,1);assert.equal(exact.kind,"exact-case-identifier");
     assert.equal((await db.lookup("US","2024INSC1")).records.length,0);

@@ -38,7 +38,7 @@ test("archive volumes exercise authenticated Lexora backend and tenant isolation
   const db = await PGlite.create({ extensions: { vector } });
   const socket = new PGLiteSocketServer({ db, port:0, host:"127.0.0.1", maxConnections:8 });
   const temp = await mkdtemp(path.join(tmpdir(), "lexora-archive-integration-"));
-  let pool, api, vite, browser, closeDatabase;
+  let pool, api, vite, browser, closeDatabase, precedentStore;
   const errors = [];
 
   const logPhase = label => console.info("ARCHIVE:", label);
@@ -142,6 +142,37 @@ test("archive volumes exercise authenticated Lexora backend and tenant isolation
     await open("05","Legal research","Search.");
     await page.getByRole("textbox",{name:"Search your chambers"}).fill("archive");
     await page.getByRole("link",{name:uploaded.title||uploaded.filename,exact:true}).waitFor();
+    // Exercise the real browser and authenticated API over a separate,
+    // synthetic precedent database. No production dataset/model is involved.
+    process.env.LEXORA_PUBLIC_PRECEDENT_ENABLED="1";
+    const { PublicPrecedentStore }=await import("../dist/publicPrecedent/store.js");
+    const { configurePrecedents }=await import("../dist/routes/precedents.js");
+    precedentStore=await PublicPrecedentStore.open({synthetic:true});
+    const vector=()=>Array.from({length:384},(_,i)=>Number(i===0));
+    const embedder={modelId:"fixture",revision:"1",quantization:"fixture",embeddingSpace:"archive-warning-fixture",tokenCounter:{id:"fixture-count",count:s=>Math.ceil(s.length/2)+2},embedDocuments:async a=>a.map(vector),embedQueries:async a=>a.map(vector)};
+    await precedentStore.ingest({collection:"synthetic",country:"IN",jurisdiction:"IN-national",court:"Synthetic court",bench:"Synthetic panel",benchStatus:"synthetic",courtLevel:"supreme",year:2024,decisionDate:"2024-03-01",neutralCitation:"2024 INSC 1",caseId:"S-1",reporterCitation:null,title:"Synthetic precedent warning fixture",language:"en",topics:[],statutes:[],sourceUrl:"https://example.invalid/a.pdf",officialUrl:null,datasetUrl:"https://example.invalid",metadataUrl:"https://example.invalid/m",license:"CC-BY-4.0",attribution:"Synthetic test only, not a judgment.",sourceEdition:"v1",accessedAt:"2026-12-31",sourceSha256:"a".repeat(64),totalSourcePages:3,sourceCoverage:"excerpt",pages:[{page:2,text:"A cheque was returned unpaid under Section 138."}]},embedder);
+    configurePrecedents(precedentStore,embedder);
+    await page.reload();
+    await page.getByRole("button",{name:"Supreme Court judgments",exact:true}).click();
+    const query=page.getByRole("textbox",{name:"Search Supreme Court judgments"});
+    const search=page.getByRole("button",{name:"Search judgments",exact:true});
+    const warning=page.getByText("No matching query terms or exact citations were found in the returned passages. These meaning-based matches may be unrelated.",{exact:true});
+    const hit=page.getByRole("heading",{name:"Synthetic precedent warning fixture",exact:true});
+    await query.fill("zzqxv");
+    await page.getByRole("button",{name:"Meaning",exact:true}).click();
+    await search.click();await hit.waitFor();await warning.waitFor();
+    await page.getByRole("button",{name:"Best match",exact:true}).click();
+    await search.click();await hit.waitFor();await warning.waitFor();
+    await query.fill("cheque");
+    assert.equal(await warning.count(),0,"changing query clears previous warning");
+    await page.getByRole("button",{name:"Meaning",exact:true}).click();
+    await search.click();await hit.waitFor();assert.equal(await warning.count(),0);
+    await query.fill("\u0915\u093e\u0928\u0942\u0928");
+    await search.click();await hit.waitFor();assert.equal(await warning.count(),0,"cross-language meaning result does not imply term overlap is required");
+    await query.fill("zzqxv");
+    await page.getByRole("button",{name:"Exact words",exact:true}).click();
+    await search.click();await page.getByText("No matching judgments",{exact:true}).waitFor();assert.equal(await warning.count(),0);
+    logPhase("real public precedent browser warning in Meaning and Best match; ordinary, cross-language and empty controls");
     await open("06","Drafts","Drafts.");
     await page.getByLabel("Draft title",{exact:true}).fill("Archive integration draft");
     await page.getByRole("button",{name:"Create draft",exact:true}).click();
@@ -178,7 +209,7 @@ test("archive volumes exercise authenticated Lexora backend and tenant isolation
   } finally {
     await browser?.close();await vite?.close();
     if(api){api.closeAllConnections?.();await new Promise(r=>api.close(r));}
-    await pool?.end();await closeDatabase?.();await socket.stop();await db.close();
+    await precedentStore?.close();await pool?.end();await closeDatabase?.();await socket.stop();await db.close();
     const relative=path.relative(tmpdir(),temp);
     assert.ok(relative.startsWith("lexora-archive-integration-")&&!relative.includes(path.sep),"Only test-owned temp directory cleanup");
     await rm(temp,{recursive:true,force:true});
