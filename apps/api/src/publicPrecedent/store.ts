@@ -142,10 +142,19 @@ export class PublicPrecedentStore {
       const ranks=[...fused.values()].sort((a,b)=>Number(b.exact)-Number(a.exact)||b.score-a.score||a.id.localeCompare(b.id)).slice(0,q.limit);
       const rows=await tx.query<Row>(`select e.*,ch.id,ch.edition_id,ch.text,ch.spans,c.collection,c.country,c.jurisdiction,c.court,c.neutral_citation,c.case_id from public_precedent_chunk ch join public_precedent_edition e on e.id=ch.edition_id join public_precedent_case c on c.id=e.case_key where ${scope.where} and ch.id in(select jsonb_array_elements_text($${scope.params.length+1}::jsonb))`,[...scope.params,JSON.stringify(ranks.map(r=>r.id))]);
       const lookup=new Map(rows.rows.map(r=>[r.id,r]));
+      const results=ranks.map(rank=>{const row=lookup.get(rank.id);if(!row)throw new Error("Snapshot mismatch");return {...evidence(row),rank};});
+      // Check the passages actually returned, not lexical rank membership:
+      // Meaning mode intentionally does not run BM25, and lexical hits outside
+      // the returned top results cannot establish overlap in those results.
+      const queryTerms=new Set(lexicalTerms(q.query));
+      const hasGrounding=results.some(hit=>hit.rank.exact||lexicalTerms(hit.text).some(term=>queryTerms.has(term)));
+      // A Hindi query over entirely English excerpts naturally shares few
+      // written terms. Do not imply missing shared words are evidence of poor
+      // relevance across languages; the UI's general verification caveat stays.
+      const crossLanguage=/[\u0900-\u097f]/u.test(q.query)&&results.every(hit=>hit.language==="en");
       return {preview:true,collection:this.collection,country:q.country,mode:q.mode==="hybrid"&&!semantic.length?"lexical":q.mode,requestedMode:q.mode,rankPolicy:q.mode==="semantic"?"semantic-first-exact-priority":q.mode==="lexical"?"bm25-exact-priority":"even-rrf-exact-priority",notice:NOTE,
-        // No word of the question occurs here, so these are only the nearest in meaning and may be unrelated. Hindi questions never share words with English judgments.
-        meaningOnly:q.mode==="hybrid"&&!lex.length&&!exact.length&&semantic.length>0&&!/[\u0900-\u097f]/.test(q.query),
-        results:ranks.map(rank=>{const row=lookup.get(rank.id);if(!row)throw new Error("Snapshot mismatch");return {...evidence(row),rank};})};
+        meaningOnly:q.mode!=="lexical"&&semantic.length>0&&results.length>0&&!hasGrounding&&!crossLanguage,
+        results};
     });
   }
   /** Exact neutral case ID lookup only. Explicitly not a timeline or subsequent-treatment report. */

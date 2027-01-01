@@ -44,7 +44,7 @@ export function PrecedentSearch({ corpus }: { corpus: PrecedentCorpus }) {
   const [meaningOnly, setMeaningOnly] = useState(false);
   const request = useRef<AbortController>();
   useEffect(() => () => request.current?.abort(), []);
-  const clear = () => { request.current?.abort(); setState("idle"); setHits([]); };
+  const clear = () => { request.current?.abort(); setState("idle"); setHits([]); setMeaningOnly(false); };
   async function search(event?: FormEvent) {
     event?.preventDefault();
     if (!query.trim() && !citation.trim()) return;
@@ -93,7 +93,7 @@ export function PrecedentSearch({ corpus }: { corpus: PrecedentCorpus }) {
       <div className="lx-passage-results-head" role="status"><h2>{groups.length} {groups.length === 1 ? "judgment" : "judgments"}</h2></div>
       {!groups.length ? <EditorialState type="empty" title="No matching judgments" description="Check the citation, clear the year or try different wording."/> :
         <p className="lx-passage-verify"><BookOpen size={15} aria-hidden="true"/> Closest passages, not a view on whether they are binding. Check later history and the official copy before citing.</p>}
-      {groups.length > 0 && meaningOnly && <p className="lx-passage-notice">None of your words appear in these judgments. These are the closest in meaning and may be unrelated.</p>}
+      {groups.length > 0 && meaningOnly && <p className="lx-passage-notice">No matching query terms or exact citations were found in the returned passages. These meaning-based matches may be unrelated.</p>}
       {groups.map(group => <JudgmentCard key={group[0].caseKey} hits={group}/>)}
       {groups.length > 0 && <p className="lx-notice">{groups[0][0].source.attribution}</p>}
     </section>}
