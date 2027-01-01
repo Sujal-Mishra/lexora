@@ -32,7 +32,7 @@
   "functions": {
     "api/index.ts": {
       "includeFiles": "apps/api/{package.json,dist/**,node_modules/{tokenizers/tokenizers.linux-x64-gnu.node,onnxruntime-node/bin/napi-v6/linux/x64/**}}",
-      "excludeFiles": "apps/api/{.ocr-runtime/**,.e5-assets/**,node_modules/{onnxruntime-node/bin/napi-v6/{darwin,win32}/**,onnxruntime-node/bin/napi-v6/linux/arm64/**,tokenizers/*.{darwin,win32,android,linux-arm,linux-x64-musl}*,@electric-sql/**}}"
+      "excludeFiles": "apps/api/{.ocr-runtime/**,.e5-assets/**,node_modules/{onnxruntime-node/bin/napi-v6/{darwin,win32}/**,onnxruntime-node/bin/napi-v6/linux/arm64/**,tokenizers/*.{darwin,win32,android,linux-arm,linux-x64-musl}*,@electric-sql/**,pdfjs-dist/**/*.map}}"
     },
     "api/ocr-queue.ts": {
       "maxDuration": 300,

@@ -125,6 +125,7 @@ test("hosted configuration keeps the indexer private and triggered by its own to
    assert.ok(!config.functions[key].includeFiles.includes("model-uint8.onnx"));
    assert.ok(!config.functions[key].includeFiles.includes("tokenizer.json"));
  }
+ assert.ok(config.functions["api/index.ts"].excludeFiles.includes("pdfjs-dist/**/*.map"));
  for(const fn of Object.values(config.functions))for(const key of ["includeFiles","excludeFiles"])assert.ok((fn[key]??"").length<=256);
 });
 test("only the approved model can be uploaded or placed in a build",async()=>{
