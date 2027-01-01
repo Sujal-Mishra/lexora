@@ -5,7 +5,8 @@ export default {
     const target = process.env.VERCEL_ENV?.trim();
     const marker = process.env.LEXORA_PROTECTED_PREVIEW?.trim();
     const mode = process.env.LEXORA_AUTH_MODE?.trim();
-    if ((target && !["preview","production"].includes(target)) ||
+    if ((process.env.LEXORA_ISOLATED_HOSTED_PROOF?.trim() === "1" && target !== "preview") ||
+        (target && !["preview","production"].includes(target)) ||
         marker !== "1" || mode !== "developer") {
       console.warn("Lexora preview config guard denied", {
         targetAccepted: !target || ["preview","production"].includes(target),
