@@ -2,7 +2,7 @@ import { Hono, type Context } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { requireCounsel, type AuthVariables } from "../middlewares/auth.js";
-import { addMatterDocuments, conflictReviews, createMatter, deleteMatter, getMatter, listMatters, matterEvidence, MatterTooLarge, MAX_MATTER_DOCUMENTS, removeMatterDocument, reviewConflict, updateMatter } from "../db/matters.js";
+import { addMatterDocuments, conflictReviews, createMatter, deleteMatter, getMatter, listMatters, matterEvidence, MatterEvidenceChanged, MatterTooLarge, MAX_MATTER_DOCUMENTS, removeMatterDocument, reviewConflict, updateMatter } from "../db/matters.js";
 import { AnalysisUnavailable, runAnalysis } from "../services/analysisRunner.js";
 
 export const matterRoutes = new Hono<{ Variables: AuthVariables }>();
@@ -44,14 +44,16 @@ matterRoutes.delete("/:id/documents/:documentId", async c => {
   return c.body(null, 204);
 });
 
-/** Large matters are refused, and a busy or failed run is reported, with a message the page can show. */
+/** Large matters, changed evidence, and busy/failed runs get explicit retryable errors. */
 async function analysed<Part extends "timeline" | "conflicts">(c: Context<{ Variables: AuthVariables }>, part: Part) {
-  const evidence = await matterEvidence(c.get("tenantId"), c.req.param("id")!);
-  if (!evidence) return { refused: c.json(missing, 404) };
-  const { key, load, ...counts } = evidence;
-  try { return { counts, value: await runAnalysis(key, load, part) }; }
-  catch (error) {
+  try {
+    const evidence = await matterEvidence(c.get("tenantId"), c.req.param("id")!);
+    if (!evidence) return { refused: c.json(missing, 404) };
+    const { key, load, ...counts } = evidence;
+    return { key, counts, value: await runAnalysis(key, load, part) };
+  } catch (error) {
     if (error instanceof MatterTooLarge) return { refused: c.json({ error: "This matter holds too much text to check at once. Split it into smaller matters." }, 413) };
+    if (error instanceof MatterEvidenceChanged) return { refused: c.json({ error: error.message }, 409) };
     if (error instanceof AnalysisUnavailable) return { refused: c.json({ error: error.message + ". Try again in a minute." }, 503) };
     throw error;
   }
@@ -64,10 +66,20 @@ matterRoutes.get("/:id/conflicts", async c => {
   const result = await analysed(c, "conflicts");
   if (result.refused) return result.refused;
   const reviews = await conflictReviews(c.get("tenantId"), c.req.param("id"));
-  return c.json({ ...result.counts, conflicts: result.value.map(conflict => ({ ...conflict, review: reviews.get(conflict.id) ?? "open" })) });
+  return c.json({ ...result.counts, revision: result.key, conflicts: result.value.map(conflict => ({ ...conflict, review: reviews.get(conflict.id) ?? "open" })) });
 });
-matterRoutes.put("/:id/conflicts/:key", requireCounsel, zValidator("json", z.object({ state: z.enum(["confirmed", "dismissed", "open"]) }).strict()), async c => {
+matterRoutes.put("/:id/conflicts/:key", requireCounsel, zValidator("json", z.object({ state: z.enum(["confirmed", "dismissed", "open"]), revision: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict()), async c => {
   const key = c.req.param("key");
-  if (!/^[a-f0-9]{64}$/.test(key) || !await reviewConflict(c.get("tenantId"), c.req.param("id"), key, c.get("userId"), c.req.valid("json").state)) return c.json({ error: "Conflict not found" }, 404);
+  const notFound = { error: "Conflict not found" };
+  if (!/^[a-f0-9]{64}$/.test(key)) return c.json(notFound, 404);
+  const finding = await analysed(c, "conflicts");
+  if (finding.refused) return finding.refused;
+  const requestedRevision = c.req.valid("json").revision;
+  if (requestedRevision && requestedRevision !== finding.key) return c.json({ error: "The matter evidence changed. Refresh and try again." }, 409);
+  if (!finding.value.some(conflict => conflict.id === key)) return c.json(notFound, 404);
+  const result = await reviewConflict(c.get("tenantId"), c.req.param("id"), key, c.get("userId"), c.req.valid("json").state, finding.key);
+  if (result === "missing") return c.json(notFound, 404);
+  if (result === "forbidden") return c.json({ error: "Counsel access required" }, 403);
+  if (result === "stale") return c.json({ error: "The matter evidence changed. Refresh and try again." }, 409);
   return c.body(null, 204);
 });
