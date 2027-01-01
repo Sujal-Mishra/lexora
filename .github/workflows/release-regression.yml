@@ -76,6 +76,9 @@ jobs:
           if test -f tests/hosted-preview-origin.test.mjs; then
             node --test tests/hosted-preview-origin.test.mjs
           fi
+          if test -f tests/hosted-proof-config.test.mjs; then
+            node --test tests/hosted-proof-config.test.mjs
+          fi
           if test -f tests/precedent_manifest_test.py; then
             python3 -m venv "$RUNNER_TEMP/lexora-manifest-python"
             "$RUNNER_TEMP/lexora-manifest-python/bin/python" -m pip install --disable-pip-version-check duckdb==1.4.3
